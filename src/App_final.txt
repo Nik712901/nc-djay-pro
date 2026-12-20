@@ -1,0 +1,220 @@
+import { useState, useEffect } from 'react'
+import { Deck } from './components/Deck'
+import { Mixer } from './components/Mixer'
+import { audioEngine } from './audio/AudioEngine'
+import { LayoutDashboard, SlidersHorizontal, PlayCircle, Award } from 'lucide-react'
+import { useRef } from 'react'
+
+const App = () => {
+  const [audioReady, setAudioReady] = useState(false)
+  const [mobileTab, setMobileTab] = useState<'A' | 'MIXER' | 'B'>('A')
+  const [automixActive, setAutomixActive] = useState(false)
+  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 768)
+  const [recordActive, setRecordActive] = useState(false)
+  const recordButtonRef = useRef<HTMLButtonElement>(null)
+  const recordBlobRef = useRef<Blob | null>(null)
+  const recordUrlRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const initAudio = async () => {
+      await audioEngine.resume()
+      setAudioReady(true)
+    }
+    initAudio()
+  }, [])
+
+  useEffect(() => {
+    const handleResize = () => setWindowWidth(window.innerWidth)
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [])
+
+  const handleAudioResume = async () => {
+    await audioEngine.resume()
+    setAudioReady(true)
+  }
+
+  const handleAutomix = () => {
+    const newState = !automixActive
+    audioEngine.setAutomix(mobileTab === 'MIXER' ? 'A' : mobileTab, newState)
+    setAutomixActive(newState)
+  }
+
+  const handleRecord = () => {
+    if (recordActive) {
+      // Stop recording
+      recordActive = false
+      recordButtonRef.current?.classList.remove('bg-red-500', 'text-white')
+      recordButtonRef.current?.classList.add('bg-green-600', 'text-white')
+      recordButton.innerText = 'REC'
+      // Trigger blob download
+      const blob = recordBlobRef.current
+      if (blob && recordUrlRef.current) {
+        const a = document.createElement('a')
+        a.href = recordUrlRef.current
+        a.download = 'dj-set-mix-' + new Date().toISOString().replace(':00', '') + '.webm'
+        a.click()
+        // Clean up
+        URL.revokeObjectURL(recordUrlRef.current)
+        recordBlobRef.current = null
+        recordUrlRef.current = null
+      }
+      return
+    }
+
+    // Start recording
+    recordActive = true
+    recordButtonRef.current?.classList.add('bg-red-500', 'text-white')
+    recordButtonRef.current?.classList.remove('bg-green-600', 'text-white')
+    recordButton.innerText = 'STOP'
+
+    // Create MediaStreamDestination and MediaRecorder
+    // Note: This requires resuming audio context first
+    if (audioEngine.state === 'running' || audioEngine.state === 'suspended') {
+      audioEngine.resume()
+    }
+
+    // Create destination and recorder
+    const destination = audioCtx.createMediaStreamDestination()
+    const sources = [
+      audioEngine.getDeckASource ? audioEngine.getDeckASource : null,
+      audioEngine.getDeckBSource ? audioEngine.getDeckBSource : null,
+    ].filter(Boolean)
+
+    // Connect master gain to destination for recording
+    audioEngine.masterGain.connect(destination)
+    destination.stream.getTracks().forEach(track => console.log('Recording track:', track.label))
+
+    // Create MediaRecorder
+    if (window.MediaRecorder && sources.length > 0) {
+      const options = { mimeType: 'audio/webm;codecs=opus' }
+      recordBlob = new Blob(), recordUrl = ''
+      recordRecorder = new MediaRecorder(destination.stream, options)
+
+      recordRecorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          recordBlobRef.current = recordBlobRef.current ? new Blob([recordBlobRef.current, e.data]) : e.data
+        }
+      }
+
+      recordRecorder.start()
+      recordUrlRef.current = URL.createObjectURL(recordBlobRef.current)
+
+      // Update UI
+      recordButtonRef.current?.classList.add('bg-red-500', 'text-white')
+      recordButtonRef.current?.classList.remove('bg-green-600', 'text-white')
+    }
+  }
+
+  const isMobile = windowWidth < 768
+
+  return (
+    <div className="flex flex-col h-screen max-h-screen bg-black text-white overflow-hidden">
+      {/* Header */}
+      <header className="h-12 border-b border-white/10 flex items-center justify-between px-4 bg-black/80 backdrop-blur z-20">
+        <div className="flex items-center gap-3">
+          <div className="w-3 h-3 rounded-full bg-cyan-400 animate-pulse" />
+          <span className="text-sm font-bold tracking-widest text-white">NC DJAY PRO</span>
+          <span className="text-xs text-white/40 font-mono">MVP v1.0</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={handleAudioResume}
+            className={`px-3 py-1 text-xs font-bold rounded-full border ${audioReady ? 'bg-green-600 text-white border-green-600' : 'bg-red-600 text-white border-red-600'}`}
+          >
+            {audioReady ? 'Audio On' : 'Attiva Audio'}
+          </button>
+          <button
+            onClick={handleAutomix}
+            className={`px-3 py-1 text-xs font-bold rounded-full border transition-all ${
+              automixActive
+                ? 'bg-purple-600 text-white border-purple-600 animate-pulse'
+                : 'bg-white/10 text-white border-white/20 hover:bg-white/20'
+            }`}
+          >
+            {automixActive ? 'AUTOMIX ON' : 'AUTOMIX'}
+          </button>
+          <button className="px-3 py-1 text-xs font-bold border border-white/20 rounded hover:bg-white/10 transition hidden md:block">
+            {recordActive ? 'REC' : 'REC'}</button>
+          <button className="px-3 py-1 text-xs font-bold border border-white/20 rounded hover:bg-white/10 transition hidden md:block">
+            {recordActive ? 'REC' : 'REC'}</button>
+          <button className="px-3 py-1 text-xs font-bold border border-white/20 rounded hover:bg-white/10 transition hidden md:block">
+            Menu
+          </button>
+        </div>
+      </header>
+
+      {/* Mobile Quick Tab Bar */}
+      {isMobile && (
+        <div className="h-10 border-b border-white/10 flex items-center justify-center px-2 bg-black/90 backdrop-blur z-30 gap-1">
+          <button
+            onClick={() => setMobileTab('A')}
+            className={`flex-1 flex flex-col items-center justify-center gap-0.5 text-xs font-bold transition-all ${
+              mobileTab === 'A' ? 'text-cyan-400' : 'text-white/40'
+            }`}
+          >
+            <LayoutDashboard className="w-3 h-3" />
+            <span>2 DECK</span>
+          </button>
+          <button
+            onClick={() => setMobileTab('A')}
+            className={`flex-1 flex flex-col items-center justify-center gap-0.5 text-xs font-bold transition-all ${
+              mobileTab === 'A' ? 'text-cyan-400' : 'text-white/40'
+            }`}
+          >
+            <PlayCircle className="w-3 h-3" />
+            <span>DECK A</span>
+          </button>
+          <button
+            onClick={() => setMobileTab('MIXER')}
+            className={`flex-1 flex flex-col items-center justify-center gap-0.5 text-xs font-bold transition-all ${
+              mobileTab === 'MIXER' ? 'text-orange-500' : 'text-white/40'
+            }`}
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>MIXER</span>
+          </button>
+          <button
+            onClick={() => setMobileTab('B')}
+            className={`flex-1 flex flex-col items-center justify-center gap-0.5 text-xs font-bold transition-all ${
+              mobileTab === 'B' ? 'text-orange-500' : 'text-white/40'
+            }`}
+          >
+            <Award className="w-3 h-3" />
+            <span>DECK B</span>
+          </button>
+        </div>
+      )}
+
+      {/* Main Layout (Desktop) */}
+      {!isMobile && (
+        <div className="flex-1 flex overflow-hidden min-w-0 max-h-screen">
+          <Deck deck="A" className="flex-1 min-w-0" />
+          <Mixer className="flex-1 min-w-0" />
+          <Deck deck="B" className="flex-1 min-w-0" />
+        </div>
+      )}
+
+      {/* Mobile Layout */}
+      {isMobile && mobileTab === 'A' && <Deck deck="A" className="flex-1 min-w-0" />}
+      {isMobile && mobileTab === 'B' && <Deck deck="B" className="flex-1 min-w-0" />}
+      {isMobile && mobileTab === 'MIXER' && <Mixer className="flex-1 min-w-0" />}
+
+      {/* Audio Context Overlay */}
+      {!audioReady && (
+        <div className="absolute inset-0 bg-black/90 z-50 flex flex-col items-center justify-center">
+          <div className="w-16 h-16 rounded-full border-4 border-cyan-400 border-t-transparent animate-spin mb-4" />
+          <p className="text-white text-sm">Inizializzazione motore audio...</p>
+          <button
+            onClick={handleAudioResume}
+            className="mt-6 px-6 py-2 bg-cyan-600 text-white font-bold rounded hover:bg-cyan-500 transition"
+          >
+            Avvia Audio
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default App

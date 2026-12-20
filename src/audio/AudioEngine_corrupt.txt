@@ -1,0 +1,923 @@
+/**
+ * AudioEngine.ts - Core Web Audio API engine for NC Djay Pro
+ */
+
+export type DeckId = 'A' | 'B'
+
+type AudioContextConstructor = new (options?: AudioContextOptions) => AudioContext
+
+export interface AudioEngineConfig {
+  sampleRate?: number
+  bufferSize?: number
+}
+
+export interface TrackInfo {
+  name: string
+  duration: number
+  bpm: number
+  file: File
+}
+
+export interface WaveformData {
+  channelA: Float32Array
+  channelB: Float32Array
+  length: number
+  duration: number
+}
+
+export type FXType = 'ECHO' | 'REVERB' | 'FLANGER' | 'STEM'
+
+interface FXState {
+  enabled: boolean
+  dryWet: number // 0 = dry only, 1 = wet only
+}
+
+interface StemState {
+  vocals: { enabled: boolean; dryWet: number }
+  drums: { enabled: boolean; dryWet: number }
+  instruments: { enabled: boolean; dryWet: number }
+}
+
+class AudioEngine {
+  private audioCtx: AudioContext
+  private masterGain: GainNode
+  private deckAGainNode: GainNode
+  private deckBGainNode: GainNode
+  private masterLPF: BiquadFilterNode
+  private masterHPF: BiquadFilterNode
+
+  private deckASource: AudioBufferSourceNode | null = null
+  private deckBSource: AudioBufferSourceNode | null = null
+  private deckALow: BiquadFilterNode
+  private deckAMid: BiquadFilterNode
+  private deckAHigh: BiquadFilterNode
+  private deckALPF: BiquadFilterNode
+  private deckAHPF: BiquadFilterNode
+
+  private deckBLow: BiquadFilterNode
+  private deckBMid: BiquadFilterNode
+  private deckBHigh: BiquadFilterNode
+  private deckBLPF: BiquadFilterNode
+  private deckBHPF: BiquadFilterNode
+
+  // FX nodes per deck
+  private deckAEchoDelay: DelayNode | null = null
+  private deckAEchoFeedback: GainNode | null = null
+  private deckAEchoDryWet: GainNode | null = null
+  private deckAReverbConvolver: ConvolverNode | null = null
+  private deckAReverbDryWet: GainNode | null = null
+  private deckAFlangerDelay: DelayNode | null = null
+  private deckAFlangerLFO: OscillatorNode | null = null
+  private deckAFlangerLFOGain: GainNode | null = null
+  private deckAFlangerDryWet: GainNode | null = null
+
+  private deckBEchoDelay: DelayNode | null = null
+  private deckBEchoFeedback: GainNode | null = null
+  private deckBEchoDryWet: GainNode | null = null
+  private deckBReverbConvolver: ConvolverNode | null = null
+  private deckBReverbDryWet: GainNode | null = null
+  private deckBFlangerDelay: DelayNode | null = null
+  private deckBFlangerLFO: OscillatorNode | null = null
+  private deckBFlangerLFOGain: GainNode | null = null
+  private deckBFlangerDryWet: GainNode | null = null
+
+  // FX state
+  private deckAFX: Record<FXType, FXState> = { ECHO: { enabled: false, dryWet: 0.3 }, REVERB: { enabled: false, dryWet: 0.3 }, FLANGER: { enabled: false, dryWet: 0.3 }, STEM: { enabled: false, dryWet: 0.5 } }
+  private deckBFX: Record<FXType, FXState> = { ECHO: { enabled: false, dryWet: 0.3 }, REVERB: { enabled: false, dryWet: 0.3 }, FLANGER: { enabled: false, dryWet: 0.3 }, STEM: { enabled: false, dryWet: 0.5 } }
+
+  // Stem isolation state
+  private stemState: StemState = {
+    vocals: { enabled: false, dryWet: 0.3 },
+    drums: { enabled: false, dryWet: 0.3 },
+    instruments: { enabled: false, dryWet: 0.3 },
+  }
+
+  // Stem filter nodes
+  private stemVocalsFilter: BiquadFilterNode | null = null
+  private stemDrumsFilter: BiquadFilterNode | null = null
+  private stemInstrumentsFilter: BiquadFilterNode | null = null
+  private stemMixNode: GainNode | null = null
+
+  // Automix state
+  private deckAutomixA: boolean = false
+  private deckAutomixB: boolean = false
+  private automixRAF: number | null = null
+
+  private deckABuffer: AudioBuffer | null = null
+  private deckBBuffer: AudioBuffer | null = null
+  private deckACueTime: number = 0
+  private deckBCueTime: number = 0
+  private deckAStartTime: number = 0
+  private deckBStartTime: number = 0
+  private deckAIsPlaying: boolean = false
+  private deckBIsPlaying: boolean = false
+  private deckAPitch: number = 1.0
+  private deckBPitch: number = 1.0
+  private deckALoop: boolean = false
+  private deckBLoop: boolean = false
+  private deckASync: boolean = false
+  private deckBSync: boolean = false
+  private crossfaderPosition: number = 0.5
+
+  private analyzer: AnalyserNode
+  private analyserA: AnalyserNode
+  private analyserB: AnalyserNode
+  private dataArray = new Uint8Array(1024)
+
+  private listeners: Set<(state: EngineState) => void> = new Set()
+
+  constructor(config: AudioEngineConfig = {}) {
+    const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext
+    this.audioCtx = new (AudioContextCtor as AudioContextConstructor)({
+      sampleRate: config.sampleRate,
+      latencyHint: 'interactive',
+    })
+
+    this.masterGain = this.audioCtx.createGain()
+    this.masterGain.gain.value = 0.8
+
+    this.masterLPF = this.audioCtx.createBiquadFilter()
+    this.masterLPF.type = 'lowpass'
+    this.masterLPF.frequency.value = 22000
+    this.masterLPF.Q.value = 1
+
+    this.masterHPF = this.audioCtx.createBiquadFilter()
+    this.masterHPF.type = 'highpass'
+    this.masterHPF.frequency.value = 10
+    this.masterHPF.Q.value = 1
+
+    this.deckAGainNode = this.audioCtx.createGain()
+    this.deckAGainNode.gain.value = 1
+
+    this.deckALow = this.audioCtx.createBiquadFilter()
+    this.deckALow.type = 'lowshelf'
+    this.deckALow.frequency.value = 320
+    this.deckALow.gain.value = 0
+
+    this.deckAMid = this.audioCtx.createBiquadFilter()
+    this.deckAMid.type = 'peaking'
+    this.deckAMid.frequency.value = 1000
+    this.deckAMid.Q.value = 1
+    this.deckAMid.gain.value = 0
+
+    this.deckAHigh = this.audioCtx.createBiquadFilter()
+    this.deckAHigh.type = 'highshelf'
+    this.deckAHigh.frequency.value = 3200
+    this.deckAHigh.gain.value = 0
+
+    this.deckALPF = this.audioCtx.createBiquadFilter()
+    this.deckALPF.type = 'lowpass'
+    this.deckALPF.frequency.value = 22000
+    this.deckALPF.Q.value = 1
+
+    this.deckAHPF = this.audioCtx.createBiquadFilter()
+    this.deckAHPF.type = 'highpass'
+    this.deckAHPF.frequency.value = 10
+    this.deckAHPF.Q.value = 1
+
+    this.deckBGainNode = this.audioCtx.createGain()
+    this.deckBGainNode.gain.value = 1
+
+    this.deckBLow = this.audioCtx.createBiquadFilter()
+    this.deckBLow.type = 'lowshelf'
+    this.deckBLow.frequency.value = 320
+    this.deckBLow.gain.value = 0
+
+    this.deckBMid = this.audioCtx.createBiquadFilter()
+    this.deckBMid.type = 'peaking'
+    this.deckBMid.frequency.value = 1000
+    this.deckBMid.Q.value = 1
+    this.deckBMid.gain.value = 0
+
+    this.deckBHigh = this.audioCtx.createBiquadFilter()
+    this.deckBHigh.type = 'highshelf'
+    this.deckBHigh.frequency.value = 3200
+    this.deckBHigh.gain.value = 0
+
+    this.deckBLPF = this.audioCtx.createBiquadFilter()
+    this.deckBLPF.type = 'lowpass'
+    this.deckBLPF.frequency.value = 22000
+    this.deckBLPF.Q.value = 1
+
+    this.deckBHPF = this.audioCtx.createBiquadFilter()
+    this.deckBHPF.type = 'highpass'
+    this.deckBHPF.frequency.value = 10
+    this.deckBHPF.Q.value = 1
+
+    this.analyzer = this.audioCtx.createAnalyser()
+    this.analyzer.fftSize = 2048
+    this.dataArray = new Uint8Array(this.analyzer.frequencyBinCount)
+
+    // Connect master to analyzer for VU meter, then to destination
+    this.masterLPF.connect(this.masterHPF)
+    this.masterHPF.connect(this.analyzer)
+    this.analyzer.connect(this.masterGain)
+    this.masterGain.connect(this.audioCtx.destination)
+    
+    // Create separate analyzers for each deck (pre-fader)
+    this.analyserA = this.audioCtx.createAnalyser()
+    this.analyserA.fftSize = 2048
+    this.dataArray = new Uint8Array(this.analyserA.frequencyBinCount)
+    
+    this.analyserB = this.audioCtx.createAnalyser()
+    this.analyserB.fftSize = 2048
+    this.dataArray = new Uint8Array(this.analyserB.frequencyBinCount)
+
+    this.initFX()
+    this.updateCrossfader()
+    this.notify()
+  }
+
+  private initFX(): void {
+    const ctx = this.audioCtx
+    const generateImpulseResponse = (duration = 2, decay = 0.5): AudioBuffer => {
+      const sampleRate = ctx.sampleRate
+      const length = sampleRate * duration
+      const impulse = ctx.createBuffer(2, length, sampleRate)
+      for (let channel = 0; channel < 2; channel++) {
+        const data = impulse.getChannelData(channel)
+        for (let i = 0; i < length; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, decay)
+        }
+      }
+      return impulse
+    }
+    this.deckAEchoDelay = ctx.createDelay(10); this.deckAEchoDelay.delayTime.value = 0.3
+    this.deckAEchoFeedback = ctx.createGain(); this.deckAEchoFeedback.gain.value = 0.4
+    this.deckAEchoDryWet = ctx.createGain(); this.deckAEchoDryWet.gain.value = 0
+    this.deckAReverbConvolver = ctx.createConvolver(); this.deckAReverbConvolver.buffer = generateImpulseResponse(1.5, 0.5)
+    this.deckAReverbDryWet = ctx.createGain(); this.deckAReverbDryWet.gain.value = 0
+    this.deckAFlangerDelay = ctx.createDelay(10); this.deckAFlangerDelay.delayTime.value = 0.005
+    this.deckAFlangerLFO = ctx.createOscillator(); this.deckAFlangerLFO.frequency.value = 0.3
+    this.deckAFlangerLFOGain = ctx.createGain(); this.deckAFlangerLFOGain.gain.value = 0.004
+    this.deckAFlangerDryWet = ctx.createGain(); this.deckAFlangerDryWet.gain.value = 0
+    this.deckAFlangerLFO.start()
+    this.deckBEchoDelay = ctx.createDelay(10); this.deckBEchoDelay.delayTime.value = 0.3
+    this.deckBEchoFeedback = ctx.createGain(); this.deckBEchoFeedback.gain.value = 0.4
+    this.deckBEchoDryWet = ctx.createGain(); this.deckBEchoDryWet.gain.value = 0
+    this.deckBReverbConvolver = ctx.createConvolver(); this.deckBReverbConvolver.buffer = generateImpulseResponse(1.5, 0.5)
+    this.deckBReverbDryWet = ctx.createGain(); this.deckBReverbDryWet.gain.value = 0
+    this.deckBFlangerDelay = ctx.createDelay(10); this.deckBFlangerDelay.delayTime.value = 0.005
+    this.deckBFlangerLFO = ctx.createOscillator(); this.deckBFlangerLFO.frequency.value = 0.3
+    this.deckBFlangerLFOGain = ctx.createGain(); this.deckBFlangerLFOGain.gain.value = 0.004
+    this.deckBFlangerDryWet = ctx.createGain(); this.deckBFlangerDryWet.gain.value = 0
+    this.deckBFlangerLFO.start()
+  }
+
+  async resume(): Promise<void> {
+    if (this.audioCtx.state === 'suspended') {
+      await this.audioCtx.resume()
+    }
+  }
+
+  get sampleRate(): number {
+    return this.audioCtx.sampleRate
+  }
+
+  get state(): AudioContextState {
+    return this.audioCtx.state
+  }
+
+  async loadTrack(deck: DeckId, file: File): Promise<TrackInfo> {
+    await this.resume()
+    const arrayBuffer = await file.arrayBuffer()
+    const audioBuffer = await this.audioCtx.decodeAudioData(arrayBuffer)
+
+    if (deck === 'A') {
+      this.deckABuffer = audioBuffer
+    } else {
+      this.deckBBuffer = audioBuffer
+    }
+
+    const duration = audioBuffer.duration
+    const estimatedBpm = this.estimateBpm(audioBuffer)
+
+    const info: TrackInfo = {
+      name: file.name,
+      duration,
+      bpm: estimatedBpm,
+      file,
+    }
+
+    this.notify()
+    return info
+  }
+
+  getDeckBuffer(deck: DeckId): AudioBuffer | null {
+    return deck === 'A' ? this.deckABuffer : this.deckBBuffer
+  }
+
+  getWaveformData(deck: DeckId): WaveformData | null {
+    const buffer = this.getDeckBuffer(deck)
+    if (!buffer) return null
+
+    const channelA = buffer.getChannelData(0)
+    const channelB = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : channelA.slice()
+
+    return {
+      channelA,
+      channelB,
+      length: channelA.length,
+      duration: buffer.duration,
+    }
+  }
+  play(deck: DeckId): void {
+    const buffer = this.getDeckBuffer(deck)
+    if (!buffer) return
+
+    this.stop(deck)
+
+    const source = this.audioCtx.createBufferSource()
+    source.buffer = buffer
+    source.loop = deck === 'A' ? this.deckALoop : this.deckBLoop
+    source.playbackRate.value = deck === 'A' ? this.deckAPitch : this.deckBPitch
+
+    const gain = deck === 'A' ? this.deckAGainNode : this.deckBGainNode
+    source.connect(gain)
+
+    // Connect to deck-specific analyser (pre-fader) for VU meter
+    if (deck === 'A') {
+      source.connect(this.analyserA)
+    } else {
+      source.connect(this.analyserB)
+    }
+
+    const startTime = this.audioCtx.currentTime
+    const cueTime = deck === 'A' ? this.deckACueTime : this.deckBCueTime
+
+    source.start(startTime, cueTime)
+
+    if (deck === 'A') {
+      this.deckASource = source
+      this.deckAStartTime = startTime
+      this.deckAIsPlaying = true
+    } else {
+      this.deckBSource = source
+      this.deckBStartTime = startTime
+      this.deckBIsPlaying = true
+    }
+
+    source.onended = () => {
+      if (deck === 'A') {
+        this.deckAIsPlaying = false
+        this.deckASource = null
+      } else {
+        this.deckBIsPlaying = false
+        this.deckBSource = null
+      }
+      this.notify()
+    }
+
+    this.notify()
+  }
+
+  pause(deck: DeckId): void {
+    if (deck === 'A') {
+      if (this.deckASource) {
+        this.deckASource.stop()
+        this.deckASource = null
+      }
+      this.deckAIsPlaying = false
+    } else {
+      if (this.deckBSource) {
+        this.deckBSource.stop()
+        this.deckBSource = null
+      }
+      this.deckBIsPlaying = false
+    }
+    this.notify()
+  }
+
+  stop(deck: DeckId): void {
+    if (deck === 'A') {
+      if (this.deckASource) {
+        try { this.deckASource.stop() } catch {}
+        this.deckASource = null
+      }
+      this.deckAIsPlaying = false
+      this.deckAStartTime = 0
+    } else {
+      if (this.deckBSource) {
+        try { this.deckBSource.stop() } catch {}
+        this.deckBSource = null
+      }
+      this.deckBIsPlaying = false
+      this.deckBStartTime = 0
+    }
+    this.notify()
+  }
+
+  isPlaying(deck: DeckId): boolean {
+    return deck === 'A' ? this.deckAIsPlaying : this.deckBIsPlaying
+  }
+  setCue(deck: DeckId, time: number): void {
+    if (deck === 'A') {
+      this.deckACueTime = Math.max(0, Math.min(time, this.deckABuffer?.duration || 0))
+    } else {
+      this.deckBCueTime = Math.max(0, Math.min(time, this.deckBBuffer?.duration || 0))
+    }
+    this.notify()
+  }
+
+  getCue(deck: DeckId): number {
+    return deck === 'A' ? this.deckACueTime : this.deckBCueTime
+  }
+
+  cueTo(deck: DeckId): void {
+    if (this.isPlaying(deck)) {
+      this.pause(deck)
+    }
+    this.notify()
+  }
+
+  setPitch(deck: DeckId, value: number): void {
+    const clamped = Math.max(0.1, Math.min(4.0, value))
+    if (deck === 'A') {
+      this.deckAPitch = clamped
+      if (this.deckASource) {
+        this.deckASource.playbackRate.value = clamped
+      }
+    } else {
+      this.deckBPitch = clamped
+      if (this.deckBSource) {
+        this.deckBSource.playbackRate.value = clamped
+      }
+    }
+    this.notify()
+  }
+
+  getPitch(deck: DeckId): number {
+    return deck === 'A' ? this.deckAPitch : this.deckBPitch
+  }
+  setDeckGain(deck: DeckId, value: number): void {
+    const gainNode = deck === 'A' ? this.deckAGainNode : this.deckBGainNode
+    gainNode.gain.value = Math.max(0, Math.min(2, value))
+    this.notify()
+  }
+
+  getDeckGain(deck: DeckId): number {
+    return deck === 'A' ? this.deckAGainNode.gain.value : this.deckBGainNode.gain.value
+  }
+
+  setEQ(deck: DeckId, band: 'low' | 'mid' | 'high', value: number): void {
+    const filter =
+      deck === 'A'
+        ? band === 'low'
+          ? this.deckALow
+          : band === 'mid'
+            ? this.deckAMid
+            : this.deckAHigh
+        : band === 'low'
+          ? this.deckBLow
+          : band === 'mid'
+            ? this.deckBMid
+            : this.deckBHigh
+    filter.gain.value = Math.max(-12, Math.min(12, value))
+    this.notify()
+  }
+
+  getEQ(deck: DeckId, band: 'low' | 'mid' | 'high'): number {
+    const filter =
+      deck === 'A'
+        ? band === 'low'
+          ? this.deckALow
+          : band === 'mid'
+            ? this.deckAMid
+            : this.deckAHigh
+        : band === 'low'
+          ? this.deckBLow
+          : band === 'mid'
+            ? this.deckBMid
+            : this.deckBHigh
+    return filter.gain.value
+  }
+
+  setFilter(deck: DeckId, type: 'lpf' | 'hpf', frequency: number): void {
+    const filter =
+      deck === 'A'
+        ? type === 'lpf'
+          ? this.deckALPF
+          : this.deckAHPF
+        : type === 'lpf'
+          ? this.deckBLPF
+          : this.deckBHPF
+    filter.frequency.value = Math.max(20, Math.min(22000, frequency))
+    this.notify()
+  }
+
+  getFilterFrequency(deck: DeckId, type: 'lpf' | 'hpf'): number {
+    const filter =
+      deck === 'A'
+        ? type === 'lpf'
+          ? this.deckALPF
+          : this.deckAHPF
+        : type === 'lpf'
+          ? this.deckBLPF
+          : this.deckBHPF
+    return filter.frequency.value
+  }
+
+  setMasterVolume(value: number): void {
+    this.masterGain.gain.value = Math.max(0, Math.min(2, value))
+    this.notify()
+  }
+
+  getMasterVolume(): number {
+    return this.masterGain.gain.value
+  }
+
+  setCrossfader(position: number): void {
+    this.crossfaderPosition = Math.max(0, Math.min(1, position))
+    this.updateCrossfader()
+    this.notify()
+  }
+
+  getCrossfader(): number {
+    return this.crossfaderPosition
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  VU Meter Levels                                                   */
+  /* ------------------------------------------------------------------ */
+
+  getVULevels(): { left: number; right: number } {
+    // Read from deck A analyser for left channel, deck B for right channel
+    this.analyserA.getByteFrequencyData(this.dataArray)
+    const dataA = this.dataArray
+    const lenA = dataA.length
+    let leftSum = 0
+    for (let i = 0; i < lenA / 2; i++) {
+      leftSum += dataA[i]
+    }
+    const left = Math.min((leftSum / (lenA / 2)) / 255, 1)
+
+    this.analyserB.getByteFrequencyData(this.dataArray)
+    const dataB = this.dataArray
+    const lenB = dataB.length
+    let rightSum = 0
+    for (let i = 0; i < lenB / 2; i++) {
+      rightSum += dataB[i]
+    }
+    const right = Math.min((rightSum / (lenB / 2)) / 255, 1)
+
+    return { left, right }
+  }
+
+  setMasterFilter(type: 'lpf' | 'hpf', frequency: number): void {
+    const filter = type === 'lpf' ? this.masterLPF : this.masterHPF
+    filter.frequency.value = Math.max(20, Math.min(22000, frequency))
+    this.notify()
+  }
+
+  getMasterFilter(type: 'lpf' | 'hpf'): number {
+    const filter = type === 'lpf' ? this.masterLPF : this.masterHPF
+    return filter.frequency.value
+  }
+
+  getPlayheadTime(deck: DeckId): number {
+    if (!this.isPlaying(deck)) return this.getCue(deck)
+
+    const startTime = deck === 'A' ? this.deckAStartTime : this.deckBStartTime
+    const cue = deck === 'A' ? this.deckACueTime : this.deckBCueTime
+
+    if (startTime === 0) return cue
+
+    const elapsed = this.audioCtx.currentTime - startTime
+    const pitch = deck === 'A' ? this.deckAPitch : this.deckBPitch
+    return cue + elapsed * pitch
+  }
+
+  private estimateBpm(buffer: AudioBuffer): number {
+    const raw = buffer.getChannelData(0)
+    const sampleRate = buffer.sampleRate
+    const windowSize = Math.floor(sampleRate * 0.5)
+    const energy: number[] = []
+
+    for (let i = 0; i < raw.length - windowSize; i += windowSize / 2) {
+      let sum = 0
+      for (let j = 0; j < windowSize; j++) {
+        sum += raw[i + j] * raw[i + j]
+      }
+      energy.push(sum / windowSize)
+    }
+
+    let bestLag = 0
+    let bestCorr = 0
+
+    for (let lag = 10; lag < energy.length / 2; lag++) {
+      let corr = 0
+      for (let i = 0; i < energy.length - lag; i++) {
+        corr += energy[i] * energy[i + lag]
+      }
+      if (corr > bestCorr) {
+        bestCorr = corr
+        bestLag = lag
+      }
+    }
+
+    if (bestLag === 0) return 120
+
+    const secondsPerBeat = (bestLag * windowSize / 2) / sampleRate
+    const bpm = 60 / secondsPerBeat
+
+    let normalized = bpm
+    while (normalized > 180) normalized /= 2
+    while (normalized < 80) normalized *= 2
+
+    return Math.round(normalized)
+  }
+
+  private updateCrossfader(): void {
+    const x = this.crossfaderPosition
+    const gainA = Math.cos((x * Math.PI) / 2)
+    const gainB = Math.sin((x * Math.PI) / 2)
+
+    this.deckAGainNode.disconnect()
+    this.deckBGainNode.disconnect()
+
+    const cfAGain = this.audioCtx.createGain()
+    cfAGain.gain.value = gainA
+    const cfBGain = this.audioCtx.createGain()
+    cfBGain.gain.value = gainB
+
+    this.deckAGainNode.connect(cfAGain)
+    this.deckBGainNode.connect(cfBGain)
+
+    cfAGain.connect(this.masterLPF)
+    cfBGain.connect(this.masterLPF)
+  }
+
+  subscribe(listener: (state: EngineState) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private notify(): void {
+    const state: EngineState = {
+      deckA: {
+        isPlaying: this.deckAIsPlaying,
+        hasBuffer: !!this.deckABuffer,
+        pitch: this.deckAPitch,
+        cue: this.deckACueTime,
+        duration: this.deckABuffer?.duration || 0,
+        playhead: this.getPlayheadTime('A'),
+        loop: this.deckALoop,
+        gain: this.deckAGainNode.gain.value,
+        eq: {
+          low: this.deckALow.gain.value,
+          mid: this.deckAMid.gain.value,
+          high: this.deckAHigh.gain.value,
+        },
+        filter: {
+          lpf: this.deckALPF.frequency.value,
+          hpf: this.deckAHPF.frequency.value,
+        },
+      },
+      deckB: {
+        isPlaying: this.deckBIsPlaying,
+        hasBuffer: !!this.deckBBuffer,
+        pitch: this.deckBPitch,
+        cue: this.deckBCueTime,
+        duration: this.deckBBuffer?.duration || 0,
+        playhead: this.getPlayheadTime('B'),
+        loop: this.deckBLoop,
+        gain: this.deckBGainNode.gain.value,
+        eq: {
+          low: this.deckBLow.gain.value,
+          mid: this.deckBMid.gain.value,
+          high: this.deckBHigh.gain.value,
+        },
+        filter: {
+          lpf: this.deckBLPF.frequency.value,
+          hpf: this.deckBHPF.frequency.value,
+        },
+      },
+      master: {
+        volume: this.masterGain.gain.value,
+        crossfader: this.crossfaderPosition,
+      },
+    }
+
+    this.listeners.forEach((listener) => listener(state))
+  }
+
+  setLoop(deck: DeckId, enabled: boolean): void {
+    if (deck === 'A') {
+      this.deckALoop = enabled
+      if (this.deckASource) {
+        this.deckASource.loop = enabled
+      }
+    } else {
+      this.deckBLoop = enabled
+      if (this.deckBSource) {
+        this.deckBSource.loop = enabled
+      }
+    }
+    this.notify()
+  }
+
+  setSync(deck: DeckId, enabled: boolean): void {
+    if (deck === 'A') {
+      this.deckASync = enabled
+      if (this.deckASource) {
+        this.deckASource.loop = enabled
+      }
+    } else {
+      this.deckBSync = enabled
+      if (this.deckBSource) {
+        this.deckBSource.loop = enabled
+      }
+    }
+    this.notify()
+  }
+
+  getLoop(deck: DeckId): boolean {
+    return deck === 'A' ? this.deckALoop : this.deckBLoop
+  }
+
+  getSync(deck: DeckId): boolean {
+    return deck === 'A' ? this.deckASync : this.deckBSync
+  }
+
+  nudge(deck: DeckId, delta: number): void {
+    const currentCue = this.getCue(deck)
+    const duration = deck === 'A' ? this.deckABuffer?.duration : this.deckBBuffer?.duration
+    if (duration) {
+      this.setCue(deck, currentCue + delta)
+    }
+  }
+
+  /** Seek to a specific time. If the deck is playing, restart from the new position. */
+  seek(deck: DeckId, time: number): void {
+    const duration = deck === 'A' ? this.deckABuffer?.duration : this.deckBBuffer?.duration
+    if (!duration) return
+    const clamped = Math.max(0, Math.min(time, duration))
+    this.setCue(deck, clamped)
+    if (this.isPlaying(deck)) {
+      this.play(deck)
+    }
+    this.notify()
+  }
+
+  private connectFX(deck: DeckId): void {
+    const source = deck === 'A' ? this.deckASource : this.deckBSource
+    const gainNode = deck === 'A' ? this.deckAGainNode : this.deckBGainNode
+    if (!source) return
+    if (deck === 'A') {
+      this.deckAEchoDelay?.disconnect(); this.deckAEchoFeedback?.disconnect(); this.deckAEchoDryWet?.disconnect()
+      this.deckAReverbConvolver?.disconnect(); this.deckAReverbDryWet?.disconnect()
+      this.deckAFlangerDelay?.disconnect(); this.deckAFlangerLFO?.disconnect(); this.deckAFlangerLFOGain?.disconnect(); this.deckAFlangerDryWet?.disconnect()
+      source.connect(gainNode)
+      if (this.deckAFX.ECHO.enabled && this.deckAEchoDelay && this.deckAEchoFeedback && this.deckAEchoDryWet) {
+        source.connect(this.deckAEchoDelay); this.deckAEchoDelay.connect(this.deckAEchoFeedback)
+        this.deckAEchoFeedback.connect(this.deckAEchoDelay); this.deckAEchoDelay.connect(this.deckAEchoDryWet)
+        this.deckAEchoDryWet.connect(gainNode); this.deckAEchoDryWet.gain.value = this.deckAFX.ECHO.dryWet
+      }
+      if (this.deckAFX.REVERB.enabled && this.deckAReverbConvolver && this.deckAReverbDryWet) {
+        source.connect(this.deckAReverbConvolver); this.deckAReverbConvolver.connect(this.deckAReverbDryWet)
+        this.deckAReverbDryWet.connect(gainNode); this.deckAReverbDryWet.gain.value = this.deckAFX.REVERB.dryWet
+      }
+      if (this.deckAFX.FLANGER.enabled && this.deckAFlangerDelay && this.deckAFlangerLFO && this.deckAFlangerLFOGain && this.deckAFlangerDryWet) {
+        source.connect(this.deckAFlangerDelay); this.deckAFlangerLFO.connect(this.deckAFlangerLFOGain)
+        this.deckAFlangerLFOGain.connect(this.deckAFlangerDelay.delayTime); this.deckAFlangerDelay.connect(this.deckAFlangerDryWet)
+        this.deckAFlangerDryWet.connect(gainNode); this.deckAFlangerDryWet.gain.value = this.deckAFX.FLANGER.dryWet
+      }
+    } else {
+      this.deckBEchoDelay?.disconnect(); this.deckBEchoFeedback?.disconnect(); this.deckBEchoDryWet?.disconnect()
+      this.deckBReverbConvolver?.disconnect(); this.deckBReverbDryWet?.disconnect()
+      this.deckBFlangerDelay?.disconnect(); this.deckBFlangerLFO?.disconnect(); this.deckBFlangerLFOGain?.disconnect(); this.deckBFlangerDryWet?.disconnect()
+      source.connect(gainNode)
+      if (this.deckBFX.ECHO.enabled && this.deckBEchoDelay && this.deckBEchoFeedback && this.deckBEchoDryWet) {
+        source.connect(this.deckBEchoDelay); this.deckBEchoDelay.connect(this.deckBEchoFeedback)
+        this.deckBEchoFeedback.connect(this.deckBEchoDelay); this.deckBEchoDelay.connect(this.deckBEchoDryWet)
+        this.deckBEchoDryWet.connect(gainNode); this.deckBEchoDryWet.gain.value = this.deckBFX.ECHO.dryWet
+      }
+      if (this.deckBFX.REVERB.enabled && this.deckBReverbConvolver && this.deckBReverbDryWet) {
+        source.connect(this.deckBReverbConvolver); this.deckBReverbConvolver.connect(this.deckBReverbDryWet)
+        this.deckBReverbDryWet.connect(gainNode); this.deckBReverbDryWet.gain.value = this.deckBFX.REVERB.dryWet
+      }
+      if (this.deckBFX.FLANGER.enabled && this.deckBFlangerDelay && this.deckBFlangerLFO && this.deckBFlangerLFOGain && this.deckBFlangerDryWet) {
+        source.connect(this.deckBFlangerDelay); this.deckBFlangerLFO.connect(this.deckBFlangerLFOGain)
+        this.deckBFlangerLFOGain.connect(this.deckBFlangerDelay.delayTime); this.deckBFlangerDelay.connect(this.deckBFlangerDryWet)
+        this.deckBFlangerDryWet.connect(gainNode); this.deckBFlangerDryWet.gain.value = this.deckBFX.FLANGER.dryWet
+      }
+    }
+  }
+
+  setFX(deck: DeckId, fxType: FXType, enabled: boolean): void {
+    if (deck === 'A') { this.deckAFX[fxType].enabled = enabled }
+    else { this.deckBFX[fxType].enabled = enabled }
+    const source = deck === 'A' ? this.deckASource : this.deckBSource
+    if (source) { this.connectFX(deck) }
+    this.notify()
+  }
+
+  setFXDryWet(deck: DeckId, fxType: FXType, value: number): void {
+    const v = Math.max(0, Math.min(1, value))
+    if (deck === 'A') {
+      this.deckAFX[fxType].dryWet = v
+      if (fxType === 'ECHO' && this.deckAEchoDryWet) this.deckAEchoDryWet.gain.value = v
+      if (fxType === 'REVERB' && this.deckAReverbDryWet) this.deckAReverbDryWet.gain.value = v
+      if (fxType === 'FLANGER' && this.deckAFlangerDryWet) this.deckAFlangerDryWet.gain.value = v
+    } else {
+      this.deckBFX[fxType].dryWet = v
+      if (fxType === 'ECHO' && this.deckBEchoDryWet) this.deckBEchoDryWet.gain.value = v
+      if (fxType === 'REVERB' && this.deckBReverbDryWet) this.deckBReverbDryWet.gain.value = v
+      if (fxType === 'FLANGER' && this.deckBFlangerDryWet) this.deckBFlangerDryWet.gain.value = v
+    }
+    this.notify()
+  }
+
+  getFX(deck: DeckId, fxType: FXType): { enabled: boolean; dryWet: number } {
+    return deck === 'A' ? this.deckAFX[fxType] : this.deckBFX[fxType]
+  }
+
+  getAllFX(deck: DeckId): Record<FXType, { enabled: boolean; dryWet: number }> {\n    return deck === 'A' ? { ...this.deckAFX } : { ...this.deckBFX }\n  }\n\n  getDeckASource(): AudioBufferSourceNode | null {\n    return this.deckASource\n  }\n\n  getDeckBSource(): AudioBufferSourceNode | null {\n    return this.deckBSource\n  }\n\n  getMasterGain(): GainNode {\n    return this.masterGain\n  }\n\n  setAutomix(deck: DeckId, enabled: boolean): void {\n  getDeckASource(): AudioBufferSourceNode | null {\n    return this.deckASource\n  }\n\n  getDeckBSource(): AudioBufferSourceNode | null {\n    return this.deckBSource\n  }\n\n  getMasterGain(): GainNode {\n    return this.masterGain\n  }\n\n  setAutomix(deck: DeckId): Record<FXType, { enabled: boolean; dryWet: number }> {
+    return deck === 'A' ? { ...this.deckAFX } : { ...this.deckBFX }
+  }
+
+  setAutomix(deck: DeckId, enabled: boolean): void {
+    if (deck === 'A') { this.deckAutomixA = enabled }
+    else { this.deckAutomixB = enabled }
+    this.notify()
+    if (enabled) { this.startAutomixLoop() }
+    else if (!this.deckAutomixA && !this.deckAutomixB) { this.stopAutomixLoop() }
+  }
+
+  getAutomix(deck: DeckId): boolean {
+    return deck === 'A' ? this.deckAutomixA : this.deckAutomixB
+  }
+
+  private startAutomixLoop(): void {
+    if (this.automixRAF !== null) return
+    const tick = () => { this.runAutomix(); this.automixRAF = requestAnimationFrame(tick) }
+    this.automixRAF = requestAnimationFrame(tick)
+  }
+
+  private stopAutomixLoop(): void {
+    if (this.automixRAF !== null) { cancelAnimationFrame(this.automixRAF); this.automixRAF = null }
+  }
+
+  private runAutomix(): void {
+    const decks: DeckId[] = ['A', 'B']
+    for (const deck of decks) {
+      const am = deck === 'A' ? this.deckAutomixA : this.deckAutomixB
+      const playing = deck === 'A' ? this.deckAIsPlaying : this.deckBIsPlaying
+      const other: DeckId = deck === 'A' ? 'B' : 'A'
+      const otherPlaying = other === 'A' ? this.deckAIsPlaying : this.deckBIsPlaying
+      const buf = deck === 'A' ? this.deckABuffer : this.deckBBuffer
+      if (!am || !playing || !buf || otherPlaying) continue
+      const remaining = buf.duration - this.getPlayheadTime(deck)
+      if (remaining < 12 && remaining > 0) {
+        let step = 0
+        const steps = 160
+        const intv = setInterval(() => {
+          step++
+          const t = step / steps
+          if (t >= 1) { clearInterval(intv); this.setCrossfader(deck === 'A' ? 0 : 1); this.syncBPM(deck, other); return }
+          this.setCrossfader(deck === 'A' ? 0.5 - t * 0.5 : 0.5 + t * 0.5)
+        }, 50)
+      }
+    }
+  }
+
+  private syncBPM(sourceDeck: DeckId, targetDeck: DeckId): void {
+    const sb = sourceDeck === 'A' ? this.deckABuffer : this.deckBBuffer
+    const tb = targetDeck === 'A' ? this.deckABuffer : this.deckBBuffer
+    if (!sb || !tb) return
+    const sp = this.estimateBpm(sb)
+    const tp = this.estimateBpm(tb)
+    if (tp > 0) { this.setPitch(targetDeck, Math.max(0.1, Math.min(4.0, sp / tp))) }
+  }
+}
+
+export interface EngineState {
+  deckA: DeckState
+  deckB: DeckState
+  master: MasterState
+}
+
+export type StemType = 'VOCALS' | 'DRUMS' | 'INSTRUMENTS'
+
+interface DeckState {
+  isPlaying: boolean
+  hasBuffer: boolean
+  pitch: number
+  cue: number
+  duration: number
+  playhead: number
+  loop: boolean
+  gain: number
+  eq: { low: number; mid: number; high: number }
+  filter: { lpf: number; hpf: number }
+}
+
+interface MasterState {
+  volume: number
+  crossfader: number
+}
+
+export const audioEngine = new AudioEngine()
+export default audioEngine

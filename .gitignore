@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+release/
+build/
+
+# Android
+android/app/build/
+android/.capacitor/
+
+# Logs
+*.log
+dev.log
+dev-out.log
+dev-err.log
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# Capacitor generated
+capacitor.config.ts

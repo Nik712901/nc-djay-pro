@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="NC Djay Pro">
+  <rect width="512" height="512" rx="72" fill="#000000"/>
+  <circle cx="256" cy="256" r="204" fill="#101218"/>
+  <circle cx="256" cy="256" r="204" fill="none" stroke="#b48a24" stroke-width="4"/>
+  <circle cx="256" cy="256" r="178" fill="none" stroke="#262b33" stroke-width="8"/>
+  <circle cx="256" cy="256" r="158" fill="none" stroke="#1b1f26" stroke-width="8"/>
+  <circle cx="256" cy="256" r="138" fill="none" stroke="#262b33" stroke-width="8"/>
+  <circle cx="256" cy="256" r="118" fill="none" stroke="#1b1f26" stroke-width="8"/>
+  <circle cx="256" cy="256" r="98" fill="none" stroke="#262b33" stroke-width="8"/>
+  <path d="M 352 132 A 178 178 0 0 1 420 246" fill="none" stroke="#ffe28a" stroke-width="10" stroke-linecap="round" opacity="0.9"/>
+  <path d="M 160 380 A 178 178 0 0 1 92 266" fill="none" stroke="#2dd4ff" stroke-width="8" stroke-linecap="round" opacity="0.75"/>
+  <circle cx="256" cy="256" r="74" fill="#d4af37"/>
+  <circle cx="256" cy="256" r="74" fill="none" stroke="#8a6d14" stroke-width="3"/>
+  <text x="256" y="252" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="54" font-style="italic" font-weight="700" fill="#3a2a05">NC</text>
+  <text x="256" y="282" text-anchor="middle" font-family="ui-monospace, monospace" font-size="16" font-weight="800" letter-spacing="3" fill="#5e470a">DJAY PRO</text>
+  <circle cx="256" cy="256" r="11" fill="#000000" stroke="#f5d774" stroke-width="3"/>
+  <path d="M 424 82 L 330 176" stroke="#c8cdd0" stroke-width="10" stroke-linecap="round"/>
+  <circle cx="424" cy="82" r="14" fill="#d4af37"/>
+  <circle cx="330" cy="176" r="9" fill="#f5d774"/>
+</svg>
