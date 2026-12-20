@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+release/
+android/
+electron/
+Campioni/
+*.wav
+*.mp3
+*.m3u
+*.log
+dev-*.log
+.git/
+.github/
+scripts/
+capacitor.config.ts
