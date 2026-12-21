@@ -3,8 +3,11 @@ import { Music2, Square, X, Zap } from 'lucide-react'
 import { audioEngine, SAMPLER_PADS, type DeckId } from '../audio/AudioEngine'
 import { MathSoundLab } from '../audio/MathSoundLab'
 import type { MathVoice, PianoLayerSettings, PianoMixer, PianoNoteVoice, PianoPreset, PianoSequenceNote } from '../audio/MathSoundLab'
+import type { ModalMode } from './modalModes'
 
 interface PianoSynthModalProps {
+  mode: ModalMode
+  onModeChange: (mode: ModalMode) => void
   bpm: number
   activeKey: string | null
   syncDeck: DeckId
@@ -1184,6 +1187,8 @@ function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
 }
 
 export function PianoSynthModal({
+  mode,
+  onModeChange,
   bpm,
   activeKey,
   syncDeck,
@@ -3315,6 +3320,42 @@ export function PianoSynthModal({
     syncStartArmedRef.current = false
   }
 
+  const stopAllSynthAudio = useCallback(() => {
+    for (const active of voices.current.values()) active.voices.forEach((voice) => voice.fadeOut(0.08))
+    voices.current.clear()
+    activeInputs.current.clear()
+    pendingNotes.current.clear()
+    sustainedVoices.current.forEach((entry) => entry.voice.fadeOut(0.08))
+    sustainedVoices.current = []
+    for (const entry of loopVoices.current) entry.voice.fadeOut(0.08)
+    loopVoices.current = []
+    stopArrangerEngine()
+    heldLeftMidisRef.current.clear()
+    glissPointersRef.current.clear()
+    if (vocoderChain.current) {
+      try {
+        vocoderChain.current.carrier.stop()
+      } catch {
+        // Il carrier potrebbe essere già fermo.
+      }
+      for (const node of vocoderChain.current.nodes) {
+        try {
+          node.disconnect()
+        } catch {
+          // Nodo già scollegato.
+        }
+      }
+      vocoderChain.current = null
+    }
+    mixer.current?.disconnect()
+    mixer.current = null
+  }, [stopArrangerEngine])
+
+  const handleStop = () => {
+    stopAllSynthAudio()
+    onClose()
+  }
+
   const toggleAIAccompaniment = async () => {
     if (aiAccompaniment) {
       stopArranger()
@@ -3360,8 +3401,8 @@ export function PianoSynthModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 w-screen h-screen bg-[#0c0d10] flex flex-col justify-between p-2 overflow-hidden" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose()
+    <div className={`fixed inset-0 z-50 w-screen h-screen bg-[#0c0d10] flex flex-col justify-between p-2 overflow-hidden ${mode !== 'closed' ? 'is-partitioned' : ''} ${mode === 'fullscreen' ? 'is-fullscreen' : ''}`} role="presentation" onMouseDown={(event) => {
+      if (event.target === event.currentTarget) handleStop()
     }}>
       <section
         className={`feature-modal piano-synth-modal arranger-widescreen arranger-pa5x hardware-frame arranger-theme-${arrangerTheme} m-0 h-full max-h-none w-full max-w-none rounded-none border-0`}
@@ -3389,7 +3430,12 @@ export function PianoSynthModal({
                 >{theme.label}</button>
               ))}
             </div>
-            <button type="button" className="feature-modal-close" aria-label="Chiudi Arranger" onClick={onClose}><X size={18} /></button>
+            <div className="arranger-quick-controls" role="group" aria-label="Modalità Arranger">
+              <button type="button" className={`quick-control-btn ${mode === 'split' ? 'active' : ''}`} aria-pressed={mode === 'split'} onClick={() => onModeChange('split')}>AFFIANCA CONSOLLE</button>
+              <button type="button" className={`quick-control-btn is-fullscreen ${mode === 'fullscreen' ? 'active' : ''}`} aria-pressed={mode === 'fullscreen'} onClick={() => onModeChange(mode === 'fullscreen' ? 'split' : 'fullscreen')}>SCHERMO INTERO</button>
+              <button type="button" className={`quick-control-btn is-background ${mode === 'background' ? 'active' : ''}`} aria-pressed={mode === 'background'} onClick={() => onModeChange('background')}>IN BACKGROUND</button>
+              <button type="button" className="quick-control-btn quick-control-stop" onClick={handleStop} aria-label="Stop e chiudi Arranger">X STOP</button>
+            </div>
           </div>
         </header>
 

@@ -266,7 +266,7 @@ export function LibraryModal({ open, onLoad, onStartQueue, onTracksAnalyzed, onC
     let active = true
     void (async () => {
       const starterFiles = await Promise.all(STARTER_ASSETS.map(async (asset) => {
-        const path = `/Campioni/${asset.category}/${encodeURIComponent(asset.name)}`
+        const path = `./Campioni/${asset.category}/${encodeURIComponent(asset.name)}`
         const response = await fetch(path)
         if (!response.ok) throw new Error(`Unable to load starter sample: ${path}`)
         const blob = await response.blob()

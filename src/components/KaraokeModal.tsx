@@ -1,21 +1,43 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Maximize2, Mic2, Music2, Pause, Play, RotateCcw, Trash2, Upload, Video, X, Text } from 'lucide-react'
+import { Mic2, Music2, Pause, Play, RotateCcw, Trash2, Upload, Video, Text } from 'lucide-react'
 import { audioEngine, type DeckId, type EngineState, type TrackInfo } from '../audio/AudioEngine'
 import { MidiKaraokePlayer, parseStandardMidi } from '../audio/MidiKaraokeEngine'
 import { STAGE_CHANNEL, type StageLyricLine, type StagePayload } from './stageSync'
+import type { ModalMode } from './modalModes'
 
 interface KaraokeModalProps {
-  open: boolean
+  mode: ModalMode
+  onModeChange: (mode: ModalMode) => void
   tracks: Record<DeckId, TrackInfo | null>
   playheads: Record<DeckId, number>
   onVideoTrackChange: (deck: DeckId, track: TrackInfo | null) => void
   onClose: () => void
 }
 
-const YOUTUBE_ID_REGEX = /(?:youtube\.com\/(?:watch\?v=|embed\/|v\/|shorts\/)|youtu\.be\/)([\w-]{11})/
+const YOUTUBE_ID_REGEX = /(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#?]*&)?v=|embed\/|v\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/
 
 function extractYouTubeId(url: string): string | null {
-  const match = String(url).match(YOUTUBE_ID_REGEX)
+  const value = String(url).trim()
+  if (!value) return null
+  try {
+    const parsed = new URL(/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(value) ? value : `https://${value}`)
+    const host = parsed.hostname.toLowerCase().replace(/^(www\.|m\.|music\.)/, '')
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.replace(/^\//, '').split(/[?/]/)[0]
+      return id && id.length === 11 ? id : null
+    }
+    if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      if (parsed.pathname === '/watch') {
+        const id = parsed.searchParams.get('v')
+        return id && id.length === 11 ? id : null
+      }
+      const match = parsed.pathname.match(/^\/(?:embed|shorts|live|v)\/([\w-]{11})(?:\/|$)/)
+      if (match) return match[1]
+    }
+  } catch {
+    // Fallback di regex sotto
+  }
+  const match = value.match(YOUTUBE_ID_REGEX)
   return match ? match[1] : null
 }
 
@@ -42,7 +64,10 @@ function parseLyrics(text: string, duration: number): StageLyricLine[] {
   return plain.map((line, index) => ({ ...line, time: index * lineDuration }))
 }
 
-export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onClose }: KaraokeModalProps) {
+export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTrackChange, onClose }: KaraokeModalProps) {
+  const isOpen = mode !== 'closed'
+  const partitioned = mode !== 'closed'
+  const fullscreen = mode === 'fullscreen'
   const [deck, setDeck] = useState<DeckId>('A')
   const [lyricsText, setLyricsText] = useState('')
   const [vocalReduction, setVocalReduction] = useState(false)
@@ -60,7 +85,6 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
   const [musicVolume, setMusicVolume] = useState(() => audioEngine.getChannelVolume('A'))
   const [micVolume, setMicVolume] = useState(() => audioEngine.getMicVolume())
   const [error, setError] = useState<string | null>(null)
-  const [fullscreen, setFullscreen] = useState(false)
   const [textEditorOpen, setTextEditorOpen] = useState(false)
   const lyricsRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -100,7 +124,7 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
   }
 
   useEffect(() => {
-    if (!open || typeof BroadcastChannel === 'undefined') return
+    if (!isOpen || typeof BroadcastChannel === 'undefined') return
     const channel = new BroadcastChannel(STAGE_CHANNEL)
     const send = () => channel.postMessage(payloadRef.current)
     channel.onmessage = (event) => {
@@ -112,10 +136,10 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
       window.clearInterval(timer)
       channel.close()
     }
-  }, [open])
+  }, [isOpen])
 
   useEffect(() => {
-    if (!open || currentLine < 0) return
+    if (!isOpen || currentLine < 0) return
     const stage = lyricsRef.current
     const line = stage?.querySelector<HTMLElement>(`[data-lyric-index="${currentLine}"]`)
     if (stage && line) {
@@ -124,13 +148,7 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
         behavior: 'smooth',
       })
     }
-  }, [open, currentLine])
-
-  useEffect(() => {
-    const syncFullscreen = () => setFullscreen(document.fullscreenElement === containerRef.current)
-    document.addEventListener('fullscreenchange', syncFullscreen)
-    return () => document.removeEventListener('fullscreenchange', syncFullscreen)
-  }, [])
+  }, [isOpen, currentLine])
 
   useEffect(() => {
     if (!midiPlaying) return
@@ -144,31 +162,9 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
     return () => window.clearInterval(timer)
   }, [midiPlaying])
 
-  useEffect(() => {
-    if (open) return
-    if (videoTrack) {
-      audioEngine.clearVideoTrack(deck)
-      onVideoTrackChange(deck, null)
-      setVideoTrack(null)
-      setVideoUrl(null)
-    }
-    audioEngine.setVocalReduction(deck, false)
-    audioEngine.setKeyShift(deck, 0)
-    setVocalReduction(false)
-    setKeyShift(0)
-    midiPlayerRef.current?.dispose()
-    midiPlayerRef.current = null
-    setMidiFileName(null)
-    setMidiPlaying(false)
-    setMidiLyrics([])
-    setMidiDuration(0)
-    setMidiTime(0)
-    setMelodyMuted(false)
-  }, [open, videoTrack, deck, onVideoTrackChange])
-
   useEffect(() => () => midiPlayerRef.current?.dispose(), [])
 
-  if (!open) return null
+  if (!isOpen) return null
 
   const toggleVocalReduction = () => {
     const enabled = !vocalReduction
@@ -304,6 +300,7 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
     }
     try {
       clearMidi()
+      clearYouTube()
       const track = await audioEngine.loadVideoTrack(deck, video, file)
       setVideoTrack(track)
       setVideoUrl(audioEngine.getVideoTrackUrl(deck))
@@ -316,23 +313,13 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
       setVideoTrack(null)
       setVideoUrl(null)
       onVideoTrackChange(deck, null)
-      setError('Impossibile caricare il video. Verifica formato e codec del file MP4, WebM o MKV.')
+      setError('Impossibile caricare il video. Verifica formato e codec del file MP4, WebM, MOV, AVI, MKV, MP3 o audio. I formati AVI/MKV richiedono un codec supportato dal browser.')
     }
   }
 
-  const toggleFullscreen = async () => {
-    try {
-      if (document.fullscreenElement === containerRef.current) {
-        await document.exitFullscreen()
-      } else {
-        await containerRef.current?.requestFullscreen()
-      }
-      setError(null)
-    } catch (fullscreenError: unknown) {
-      console.error('Unable to enter Karaoke fullscreen', fullscreenError)
-      setFullscreen(true)
-      setError(null)
-    }
+  const toggleFullscreen = () => {
+    onModeChange(fullscreen ? 'split' : 'fullscreen')
+    setError(null)
   }
 
   const stopPlayback = () => {
@@ -368,19 +355,14 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
     setKeyShift(0)
     clearVideo()
     clearMidi()
-    if (document.fullscreenElement === containerRef.current) {
-      void document.exitFullscreen().catch((fullscreenError: unknown) => {
-        console.error('Unable to exit Karaoke fullscreen', fullscreenError)
-      })
-    }
     onClose()
   }
 
   return (
-    <div ref={containerRef} className="feature-modal-backdrop karaoke-modal-backdrop" role="presentation" onMouseDown={(event) => {
+    <div ref={containerRef} className={`feature-modal-backdrop karaoke-modal-backdrop ${partitioned ? 'is-partitioned' : ''} ${fullscreen ? 'is-fullscreen' : ''}`} role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget && !fullscreen) handleClose()
     }}>
-      <section className="feature-modal karaoke-modal karaoke-hardware hardware-frame" role="dialog" aria-modal="true" aria-labelledby="karaoke-title">
+      <section className={`feature-modal karaoke-modal karaoke-hardware hardware-frame ${fullscreen ? 'is-fullscreen' : ''}`} role="dialog" aria-modal="true" aria-labelledby="karaoke-title">
         <span className="hardware-screw tl" aria-hidden="true" /><span className="hardware-screw tr" aria-hidden="true" /><span className="hardware-screw bl" aria-hidden="true" /><span className="hardware-screw br" aria-hidden="true" />
         <h2 id="karaoke-title" className="sr-only">KARAOKE PRO</h2>
         <div className="karaoke-top-bar">
@@ -400,10 +382,12 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
             <input ref={youtubeLinkRef} type="text" placeholder="https://youtube.com/watch?v=... o youtu.be/..." className="karaoke-youtube-input" aria-label="Incolla link YouTube karaoke" />
             <button type="button" className="feature-toggle" onClick={loadYouTubeLink}><Play size={14} /> CARICA YOUTUBE</button>
           </div>
-          <button type="button" className="feature-toggle" onClick={() => void toggleFullscreen()} aria-label={fullscreen ? 'Esci da schermo intero' : 'Schermo intero'}>
-            <Maximize2 size={14} /> {fullscreen ? 'ESCI DA SCHERMO INTERO' : 'SCHERMO INTERO'}
-          </button>
-          <button type="button" className="feature-modal-close" aria-label="Chiudi Karaoke" onClick={handleClose}><X size={18} /></button>
+          <div className="karaoke-quick-controls" role="group" aria-label="Modalità Karaoke">
+            <button type="button" className={`quick-control-btn ${mode === 'split' ? 'active' : ''}`} aria-pressed={mode === 'split'} onClick={() => onModeChange('split')}>AFFIANCA CONSOLLE</button>
+            <button type="button" className={`quick-control-btn is-fullscreen ${fullscreen ? 'active' : ''}`} aria-pressed={fullscreen} onClick={toggleFullscreen}>SCHERMO INTERO</button>
+            <button type="button" className={`quick-control-btn is-background ${mode === 'background' ? 'active' : ''}`} aria-pressed={mode === 'background'} onClick={() => onModeChange('background')}>IN BACKGROUND</button>
+            <button type="button" className="quick-control-btn quick-control-stop" onClick={handleClose} aria-label="Stop e chiudi Karaoke">X STOP</button>
+          </div>
         </div>
         <div className="karaoke-body flex flex-col overflow-hidden">
           <div className={`lyrics-stage ${videoTrack ? 'has-video' : ''} ${isYoutube ? 'has-youtube' : ''} flex-1 min-w-0 overflow-hidden relative flex-col`}>
@@ -411,7 +395,7 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
               <iframe
                 ref={iframeRef}
                 className="karaoke-video"
-                src={`https://youtube-nocookie.com/${youtubeVideoId}?autoplay=1&rel=0&modestbranding=1`}
+                src={`https://www.youtube-nocookie.com/embed/${youtubeVideoId}?autoplay=1&rel=0&modestbranding=1`}
                 title="Video karaoke YouTube"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
                 allowFullScreen
@@ -419,7 +403,7 @@ export function KaraokeModal({ open, tracks, playheads, onVideoTrackChange, onCl
                 aria-label="Video karaoke YouTube"
               />
             ) : (
-              <video ref={videoRef} className="karaoke-video" aria-label="Video karaoke" preload="auto" playsInline autoPlay onPlay={() => setError(null)} />
+              <video ref={videoRef} className="karaoke-video" aria-label="Video karaoke" preload="auto" playsInline autoPlay onPlay={() => setError(null)} onError={() => setError('Formatta o codec non supportati nel browser. Prova MP4 (H.264/HEVC), WebM (VP9/Opus) o MOV.')} />
             )}
             {lines.length ? lines.map((line, index) => (
               <p key={`${index}-${line.time}`} data-lyric-index={index} className={index === currentLine ? 'current' : index < currentLine ? 'past' : 'future'}>

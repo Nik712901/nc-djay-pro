@@ -31,3 +31,5 @@ Thumbs.db
 
 # Capacitor generated
 capacitor.config.ts
+
+.vercel

@@ -6952,3 +6952,174 @@ select optgroup {
   color: #2a0208;
   box-shadow: 0 0 18px rgba(255, 51, 85, 1), 0 0 30px rgba(234, 246, 255, .6), inset 0 1px 0 rgba(255, 255, 255, .85);
 }
+
+/* ============================================================
+   PASSO 1 — VIEWPORT 1/2/3 FINESTRE + MODALI PERSISTENTI
+   ============================================================ */
+.console-modal-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.console-modal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  font-size: 8px;
+  font-weight: 900;
+  letter-spacing: .08em;
+  white-space: nowrap;
+  text-transform: uppercase;
+  animation: modal-badge-pulse 1.6s ease-in-out infinite;
+}
+.console-modal-badge.badge-synth {
+  color: #a9fbff;
+  background: linear-gradient(180deg, rgba(16, 185, 167, .28), rgba(13, 148, 136, .16));
+  border: 1px solid rgba(45, 212, 191, .85);
+  box-shadow: 0 0 10px rgba(45, 212, 191, .75), inset 0 0 8px rgba(45, 212, 191, .35);
+}
+.console-modal-badge.badge-karaoke {
+  color: #ffd6e7;
+  background: linear-gradient(180deg, rgba(236, 72, 153, .3), rgba(190, 18, 96, .18));
+  border: 1px solid rgba(244, 114, 182, .9);
+  box-shadow: 0 0 10px rgba(244, 114, 182, .8), inset 0 0 8px rgba(244, 114, 182, .4);
+}
+@keyframes modal-badge-pulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.45); }
+}
+
+.viewport-slot {
+  position: absolute;
+  z-index: 20;
+  min-width: 0;
+  min-height: 0;
+}
+.viewport-slot.modal-slot {
+  z-index: 40;
+}
+.viewport-slot > * {
+  width: 100%;
+  height: 100%;
+}
+
+/* I modali restano montati in background: hidden/disabled solo il layout, mai l'audio */
+.feature-modal-backdrop.is-partitioned {
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: 300;
+}
+.feature-modal-backdrop.is-partitioned .karaoke-modal,
+.feature-modal-backdrop.is-partitioned .feature-modal {
+  height: 100%;
+  max-height: 100%;
+}
+.feature-modal-backdrop.is-fullscreen .karaoke-modal,
+.feature-modal-backdrop.is-fullscreen .feature-modal {
+  height: 100%;
+  max-height: 100%;
+}
+.is-partitioned {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+.is-fullscreen {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+.karaoke-quick-controls,
+.arranger-quick-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+}
+.quick-control-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 3px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  background: rgba(255, 255, 255, .06);
+  color: var(--text-main, #e7e9ee);
+  font-size: 8px;
+  font-weight: 900;
+  letter-spacing: .06em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .12s ease, box-shadow .12s ease, border-color .12s ease;
+}
+.quick-control-btn:hover {
+  background: rgba(255, 255, 255, .14);
+}
+.quick-control-btn.active {
+  border-color: rgba(45, 212, 191, .9);
+  background: rgba(13, 148, 136, .4);
+  box-shadow: 0 0 10px rgba(45, 212, 191, .55);
+}
+.quick-control-btn.is-fullscreen {
+  border-color: rgba(56, 189, 248, .9);
+  background: rgba(3, 105, 161, .42);
+  box-shadow: 0 0 10px rgba(56, 189, 248, .55);
+}
+.quick-control-btn.is-background {
+  border-color: rgba(251, 191, 36, .85);
+  background: rgba(180, 83, 9, .35);
+  box-shadow: 0 0 10px rgba(251, 191, 36, .4);
+}
+.quick-control-btn.quick-control-stop {
+  border-color: rgba(248, 113, 113, .9);
+  background: rgba(153, 27, 27, .45);
+  color: #ffe4e4;
+  box-shadow: 0 0 10px rgba(248, 113, 113, .5);
+}
+.quick-control-btn.quick-control-stop:hover {
+  background: rgba(185, 28, 28, .65);
+}
+
+@media (max-width: 767px) {
+  .console-modal-badge {
+    font-size: 7px;
+    padding: 2px 5px;
+  }
+  .quick-control-btn {
+    padding: 3px 5px;
+    font-size: 7px;
+  }
+  .karaoke-quick-controls,
+  .arranger-quick-controls {
+    max-width: 58%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .karaoke-quick-controls::-webkit-scrollbar,
+  .arranger-quick-controls::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* Il contenuto del console deve rispettare il proprio slot anche in 2/3 finestre */
+.console-main,
+.four-deck-console,
+.starter-console {
+  min-height: 0;
+}
+.console-main {
+  height: 100%;
+}

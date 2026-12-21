@@ -367,6 +367,15 @@ class AudioEngine {
   public masterGain: GainNode | null = null
   private talkoverGain: GainNode | null = null
   private masterCompressor: DynamicsCompressorNode | null = null
+  // Headroom e protezione del bus master DJ (A/B/C/D + sampler/arranger)
+  private masterPreGain: GainNode | null = null
+  private subsonicFilter: BiquadFilterNode | null = null
+  private masterLimiter: DynamicsCompressorNode | null = null
+  // Bus dedicato all'Arranger: auto-gain polifonico + PA Safe Limiter -0.8 dBFS
+  private arrangerBus: GainNode | null = null
+  private arrangerPreGain: GainNode | null = null
+  private arrangerSafeLimiter: DynamicsCompressorNode | null = null
+  private arrangerCeiling: GainNode | null = null
   // Catena di protezione anti-crack/anti-clipping verso le casse (sempre prima di destination)
   private protectionHighpass: BiquadFilterNode | null = null
   private protectionLimiter: DynamicsCompressorNode | null = null
@@ -722,7 +731,49 @@ class AudioEngine {
     this.crossfaderGainA!.connect(this.masterGain!)
     this.crossfaderGainB!.connect(this.masterGain!)
 
-    this.masterGain!.connect(this.talkoverGain!)
+    // ===== HEADROOM E LIMITER DEL BUS MASTER DJ =====
+    // Pre-gain 0.72 (headroom), subsonic 30 Hz e limiter -2.5 dBFS prima del PA/talkover.
+    this.masterPreGain = ctx.createGain()
+    this.masterPreGain.gain.value = 0.72
+    this.subsonicFilter = ctx.createBiquadFilter()
+    this.subsonicFilter.type = 'highpass'
+    this.subsonicFilter.frequency.value = 30
+    this.subsonicFilter.Q.value = 0.7071
+    this.masterLimiter = ctx.createDynamicsCompressor()
+    this.masterLimiter.threshold.value = -2.5
+    this.masterLimiter.knee.value = 4
+    this.masterLimiter.ratio.value = 16
+    this.masterLimiter.attack.value = 0.002
+    this.masterLimiter.release.value = 0.12
+
+    // ===== ARRANGER: AUTO-GAIN POLIFONICO + PA SAFE LIMITER -0.8 dBFS (0.91) =====
+    this.arrangerBus = ctx.createGain()
+    this.arrangerBus.gain.value = 1
+    this.arrangerPreGain = ctx.createGain()
+    this.arrangerPreGain.gain.value = 0.58
+    this.arrangerSafeLimiter = ctx.createDynamicsCompressor()
+    this.arrangerSafeLimiter.threshold.value = -0.8
+    this.arrangerSafeLimiter.knee.value = 2
+    this.arrangerSafeLimiter.ratio.value = 20
+    this.arrangerSafeLimiter.attack.value = 0.002
+    this.arrangerSafeLimiter.release.value = 0.12
+    this.arrangerCeiling = ctx.createGain()
+    this.arrangerCeiling.gain.value = 0.91
+
+    this.crossfaderGainA!.connect(this.masterGain!)
+    this.crossfaderGainB!.connect(this.masterGain!)
+
+    // Master DJ: pre-gain -> subsonic 30 Hz -> limiter -2.5 dBFS -> talkover/PA.
+    this.masterGain!.connect(this.masterPreGain!)
+    this.masterPreGain!.connect(this.subsonicFilter!)
+    this.subsonicFilter!.connect(this.masterLimiter!)
+    this.masterLimiter!.connect(this.talkoverGain!)
+
+    // Arranger: auto-gain polifonico -> safe limiter -> tetto 0.91 -> masterGain.
+    this.arrangerPreGain!.connect(this.arrangerSafeLimiter!)
+    this.arrangerSafeLimiter!.connect(this.arrangerCeiling!)
+    this.arrangerCeiling!.connect(this.masterGain!)
+
     // Master PA EQ (3 bande) -> master compressor -> bus protetto.
     this.talkoverGain!.connect(this.paEqLow!)
     this.paEqLow!.connect(this.paEqMid!)
@@ -986,6 +1037,7 @@ class AudioEngine {
     try {
       this.clearVideoTrack(deck)
       const audioEl = this.audioEls[deck]
+      audioEl.preload = 'auto'
       this.keyShift[deck] = 0
       this.discardScratchSession(deck)
       audioEl.pause()
@@ -1901,8 +1953,7 @@ class AudioEngine {
     const loopBeats = Math.min(16, Math.max(4, Math.ceil((maxBeat + 0.01) / 4) * 4))
     this.samplerLoopTimer = window.setInterval(() => {
       const context = this.audioCtx
-      const output = this.masterGain
-      if (!context || !output) return
+      if (!context) return
       const beat = 60 / loopBpm
       const arrangerSteps = this.samplerLoopSteps.map((step) => ({
         ...step,
@@ -1910,6 +1961,10 @@ class AudioEngine {
           ? (step.level ?? 0.22)
           : (step.level ?? 0.22) * this.arrangerPartLevels[0] * this.arrangerPartLevels[step.part],
       }))
+      const activeVoices = Math.max(1, new Set(arrangerSteps.map((step) => `${step.pad ?? step.voice ?? ''}::${step.note ?? ''}`)).size)
+      if (this.arrangerPreGain) this.arrangerPreGain.gain.setValueAtTime(0.58 / Math.sqrt(activeVoices), context.currentTime)
+      const output = this.arrangerBus ?? this.masterGain
+      if (!output) return
       while (this.samplerLoopNextTime < context.currentTime + 0.5) {
         MathSoundLab.schedulePattern(context, output, loopBpm, arrangerSteps, this.samplerLoopNextTime, this.samplerPack)
         this.samplerLoopNextTime += beat * loopBeats

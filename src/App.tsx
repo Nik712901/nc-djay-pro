@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   CircleDot,
   Cast,
@@ -23,10 +23,18 @@ import { KaraokeModal } from './components/KaraokeModal'
 import { WirelessOutputModal } from './components/WirelessOutputModal'
 import { PianoSynthModal } from './components/PianoSynthModal'
 import { AiProducerModal } from './components/AiProducerModal'
+import { type ModalMode } from './components/modalModes'
 import type { MathPatternStep } from './audio/MathSoundLab'
 
 type AppPhase = 'splash' | 'privacy' | 'console'
 type LayoutMode = 'CLASSIC' | 'STARTER' | 'AUTOMIX' | '4 DECK'
+
+interface ViewportRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
 
 const CONSENT_KEY = 'nc-djay-privacy-consent'
 
@@ -53,9 +61,10 @@ function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSavedSettings())
   const [menuOpen, setMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [karaokeOpen, setKaraokeOpen] = useState(false)
+  const [synthMode, setSynthMode] = useState<ModalMode>('closed')
+  const [karaokeMode, setKaraokeMode] = useState<ModalMode>('closed')
+  const [deckVisible, setDeckVisible] = useState(true)
   const [wirelessOpen, setWirelessOpen] = useState(false)
-  const [pianoOpen, setPianoOpen] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [aiProducerOpen, setAiProducerOpen] = useState(false)
   const [guidedPitchClasses, setGuidedPitchClasses] = useState<number[]>([])
@@ -84,8 +93,53 @@ function App() {
   })[deck]
   const recordingStartedAt = useRef<number | null>(null)
   const automixTimer = useRef<number | null>(null)
+  const modalModesRef = useRef({ synth: 'closed' as ModalMode, karaoke: 'closed' as ModalMode, deck: true })
+  const viewportRef = useRef<HTMLElement>(null)
+  const [viewportSize, setViewportSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
+  const aiPlaylistRef = useRef<File[]>([])
+  const aiPlaylistIndexRef = useRef(0)
+  const aiMixAutoTriggeredRef = useRef(false)
+  const engineStateRef = useRef<EngineState | null>(null)
+  const tracksRef = useRef(tracks)
+  const aiMixRunningRef = useRef(false)
+  const aiMixActiveRef = useRef(false)
+  const [aiMixActive, setAiMixActive] = useState(false)
 
-  useEffect(() => audioEngine.subscribe(setEngineState), [])
+  useEffect(() => {
+    modalModesRef.current = { synth: synthMode, karaoke: karaokeMode, deck: deckVisible }
+  }, [synthMode, karaokeMode, deckVisible])
+
+  useEffect(() => {
+    tracksRef.current = tracks
+  }, [tracks])
+
+  useEffect(() => {
+    const element = viewportRef.current
+    if (!element) return
+    const update = () => setViewportSize({ width: element.clientWidth, height: element.clientHeight })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    window.addEventListener('resize', update)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [])
+
+  useEffect(() => {
+    const unlock = () => { void audioEngine.resume().catch(() => {}) }
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'keydown', 'click']
+    events.forEach((event) => window.addEventListener(event, unlock, { passive: true }))
+    return () => events.forEach((event) => window.removeEventListener(event, unlock))
+  }, [])
+
+  useEffect(() => {
+    return audioEngine.subscribe((state) => {
+      engineStateRef.current = state
+      setEngineState(state)
+    })
+  }, [])
 
   useEffect(() => {
     audioEngine.setMasterVolume(settings.masterVolume)
@@ -301,60 +355,101 @@ function App() {
     }
   }
 
-  const aiMixRunning = useRef(false)
+  const getAIMixPlaylist = (): File[] => {
+    if (aiPlaylistRef.current.length > 0) return aiPlaylistRef.current
+    return Object.values(tracksRef.current)
+      .filter((track): track is TrackInfo => track !== null)
+      .map((track) => track.file)
+  }
 
-  const startAIMixLive = async () => {
-    if (aiMixRunning.current) return
-    if (!engineState?.deckA.hasBuffer || !engineState.deckB.hasBuffer) {
-      setError('Carica una traccia su entrambi i deck per avviare AI MIX Live.')
-      return
-    }
-    aiMixRunning.current = true
-    setAutomixActive(true)
+  const performAIMixTransition = async () => {
+    if (aiMixRunningRef.current) return
+    aiMixRunningRef.current = true
     try {
-      if (!engineState.deckA.isPlaying) await audioEngine.play('A')
-      if (!engineState.deckB.isPlaying) await audioEngine.play('B')
-      audioEngine.setSync('A', true)
-      audioEngine.setSync('B', true)
+      const state = engineStateRef.current
+      const playlist = getAIMixPlaylist()
+      if (playlist.length === 0) throw new Error('Playlist vuota')
+      const activeDeck: DeckId = state?.deckA.isPlaying ? 'A' : state?.deckB.isPlaying ? 'B' : 'A'
+      const standbyDeck: DeckId = activeDeck === 'A' ? 'B' : 'A'
+      const nextIndex = (aiPlaylistIndexRef.current + 1) % playlist.length
+      aiPlaylistIndexRef.current = nextIndex
+      const nextFile = playlist[nextIndex]
+      const standbyRef = deckRef(standbyDeck).current
+      if (!standbyRef) throw new Error(`Deck ${standbyDeck} is not available`)
+      await standbyRef.loadFile(nextFile)
+      const activeBpm = state?.[`deck${activeDeck}` as 'deckA' | 'deckB']?.bpm ?? tracksRef.current[activeDeck]?.bpm ?? 128
+      audioEngine.setDeckBpm(standbyDeck, activeBpm)
+      audioEngine.setSync(standbyDeck, true)
       audioEngine.setCrossfaderCurve('constant-power')
-      audioEngine.setEQ('A', 'low', 0)
-      audioEngine.setEQ('B', 'low', -8)
-      audioEngine.setFX('B', 'ECHO', true)
-
-      const durationMs = Math.max(2000, settings.transitionDuration * 1000)
+      audioEngine.setEQ(activeDeck, 'low', 0)
+      audioEngine.setEQ(standbyDeck, 'low', -8)
+      audioEngine.setChannelVolume(standbyDeck, 0.92)
+      await audioEngine.play(standbyDeck)
+      const from = activeDeck === 'A' ? 0 : 1
+      const to = standbyDeck === 'A' ? 0 : 1
+      const durationMs = 8000
       const startedAt = Date.now()
       await new Promise<void>((resolve) => {
-        automixTimer.current = window.setInterval(() => {
+        const timer = window.setInterval(() => {
           const progress = Math.min(1, (Date.now() - startedAt) / durationMs)
-          audioEngine.setCrossfader(progress)
-          audioEngine.setEQ('A', 'low', -12 * progress)
-          audioEngine.setEQ('B', 'low', -8 + 8 * progress)
-          audioEngine.setFilterPosition('A', 0.5 - 0.5 * progress)
-          audioEngine.setFilterPosition('B', 0.5 + 0.5 * progress)
-          const echoDip = Math.sin(progress * Math.PI)
-          audioEngine.setFXDryWet('B', 'ECHO', 0.45 * echoDip)
-          if (progress >= 1 && automixTimer.current !== null) {
-            window.clearInterval(automixTimer.current)
-            automixTimer.current = null
+          audioEngine.setCrossfader(from + (to - from) * progress)
+          audioEngine.setEQ(activeDeck, 'low', -12 * progress)
+          audioEngine.setEQ(standbyDeck, 'low', -8 + 8 * progress)
+          audioEngine.setFilterPosition(activeDeck, 0.5 - 0.5 * progress)
+          audioEngine.setFilterPosition(standbyDeck, 0.5 + 0.5 * progress)
+          if (progress >= 1) {
+            window.clearInterval(timer)
+            audioEngine.pause(activeDeck)
+            audioEngine.setEQ(activeDeck, 'low', 0)
+            audioEngine.setFilterPosition(activeDeck, 0.5)
+            audioEngine.setChannelVolume(standbyDeck, 1)
             resolve()
           }
         }, 50)
       })
-
-      audioEngine.setFilterPosition('A', 0.5)
-      audioEngine.setFilterPosition('B', 0.5)
-      audioEngine.setEQ('A', 'low', 0)
-      audioEngine.setEQ('B', 'low', 0)
-      audioEngine.setFXDryWet('B', 'ECHO', 0)
-      audioEngine.setFX('B', 'ECHO', false)
-      audioEngine.setCrossfader(1)
-    } catch (err) {
-      console.error('Unable to start AI MIX Live', err)
-      setError('Impossibile avviare AI MIX Live. Verifica che il motore audio sia attivo.')
     } finally {
-      aiMixRunning.current = false
-      setAutomixActive(false)
+      aiMixRunningRef.current = false
     }
+  }
+
+  const waitForAIMixTrigger = async () => {
+    while (aiMixActiveRef.current) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1000))
+      const state = engineStateRef.current
+      if (!state) continue
+      const activeDeck: DeckId = state.deckA.isPlaying ? 'A' : state.deckB.isPlaying ? 'B' : 'A'
+      const active = state[`deck${activeDeck}` as 'deckA' | 'deckB']
+      if (!active.hasBuffer) continue
+      if (active.duration - active.playhead <= 15) return
+    }
+  }
+
+  const runAIMixLoop = async () => {
+    if (aiMixActiveRef.current) return
+    aiMixActiveRef.current = true
+    setAiMixActive(true)
+    try {
+      while (aiMixActiveRef.current) {
+        await performAIMixTransition()
+        if (!aiMixActiveRef.current) break
+        await waitForAIMixTrigger()
+      }
+    } catch (err) {
+      console.error('Unable to run AI MIX Live', err)
+      setError('AI MIX Live si è interrotto. Verifica i file e i deck, poi riprova.')
+    } finally {
+      aiMixActiveRef.current = false
+      setAiMixActive(false)
+    }
+  }
+
+  const handleAIMixLive = () => {
+    if (aiMixActiveRef.current) {
+      aiMixActiveRef.current = false
+      setAiMixActive(false)
+      return
+    }
+    void runAIMixLoop()
   }
 
   const startLibraryQueue = async (files: File[]) => {
@@ -430,19 +525,125 @@ function App() {
 
   const deckState = (deck: DeckId) => engineState?.[`deck${deck}` as 'deckA' | 'deckB' | 'deckC' | 'deckD']
 
+  const applyModalMode = (which: 'synth' | 'karaoke', mode: ModalMode) => {
+    const current = modalModesRef.current
+    const other = which === 'synth' ? current.karaoke : current.synth
+    let nextSynth = current.synth
+    let nextKaraoke = current.karaoke
+    let nextDeck = current.deck
+    if (mode === 'fullscreen') {
+      if (other === 'split') {
+        if (which === 'synth') nextKaraoke = 'background'
+        else nextSynth = 'background'
+      }
+      nextDeck = false
+    } else if (mode === 'split') {
+      if (other === 'fullscreen') {
+        if (which === 'synth') nextKaraoke = 'background'
+        else nextSynth = 'background'
+      }
+      nextDeck = true
+    } else if (mode === 'background') {
+      if (other !== 'fullscreen') nextDeck = true
+    } else {
+      if (other !== 'fullscreen') nextDeck = true
+    }
+    if (which === 'synth') nextSynth = mode
+    else nextKaraoke = mode
+    modalModesRef.current = { synth: nextSynth, karaoke: nextKaraoke, deck: nextDeck }
+    setSynthMode(nextSynth)
+    setKaraokeMode(nextKaraoke)
+    setDeckVisible(nextDeck)
+  }
+
+  const openPiano = () => {
+    const current = modalModesRef.current
+    if (current.synth === 'split' || current.synth === 'fullscreen') return
+    applyModalMode('synth', 'split')
+  }
+
+  const openKaraoke = () => {
+    const current = modalModesRef.current
+    if (current.karaoke === 'split' || current.karaoke === 'fullscreen') return
+    applyModalMode('karaoke', 'split')
+  }
+
+  const stopPiano = () => applyModalMode('synth', 'closed')
+  const stopKaraoke = () => applyModalMode('karaoke', 'closed')
+
+  const viewportLayout = useMemo(() => {
+    const { width, height } = viewportSize
+    const full: ViewportRect = { left: 0, top: 0, width, height }
+    const synthSplit = synthMode === 'split'
+    const karaokeSplit = karaokeMode === 'split'
+    const synthFull = synthMode === 'fullscreen'
+    const karaokeFull = karaokeMode === 'fullscreen'
+    if (synthFull || karaokeFull) {
+      return {
+        console: null as ViewportRect | null,
+        synth: (synthFull ? full : null) as ViewportRect | null,
+        karaoke: (karaokeFull ? full : null) as ViewportRect | null,
+      }
+    }
+    if (deckVisible && (synthSplit || karaokeSplit)) {
+      const splitCount = Number(synthSplit) + Number(karaokeSplit)
+      if (splitCount === 2) {
+        if (width > height) {
+          return {
+            console: { left: 0, top: 0, width: width / 2, height } as ViewportRect,
+            synth: (synthSplit ? { left: width / 2, top: 0, width: width / 2, height } : null) as ViewportRect | null,
+            karaoke: (karaokeSplit ? { left: width / 2, top: 0, width: width / 2, height } : null) as ViewportRect | null,
+          }
+        }
+        return {
+          console: { left: 0, top: 0, width, height: height / 2 } as ViewportRect,
+          synth: (synthSplit ? { left: 0, top: height / 2, width, height: height / 2 } : null) as ViewportRect | null,
+          karaoke: (karaokeSplit ? { left: 0, top: height / 2, width, height: height / 2 } : null) as ViewportRect | null,
+        }
+      }
+      return {
+        console: { left: 0, top: 0, width: width / 2, height } as ViewportRect,
+        synth: (synthSplit ? { left: width / 2, top: height / 2, width: width / 2, height: height / 2 } : null) as ViewportRect | null,
+        karaoke: (karaokeSplit ? { left: width / 2, top: 0, width: width / 2, height: height / 2 } : null) as ViewportRect | null,
+      }
+    }
+    return {
+      console: (deckVisible ? full : null) as ViewportRect | null,
+      synth: null as ViewportRect | null,
+      karaoke: null as ViewportRect | null,
+    }
+  }, [viewportSize.width, viewportSize.height, synthMode, karaokeMode, deckVisible])
+
+  const slotStyle = (rect: ViewportRect | null): CSSProperties => rect
+    ? {
+        position: 'absolute',
+        left: `${rect.left}px`,
+        top: `${rect.top}px`,
+        width: `${rect.width}px`,
+        height: `${rect.height}px`,
+        overflow: 'hidden',
+      }
+    : { display: 'none' }
+
   const variant = layout === 'STARTER' ? 'starter' : 'classic'
 
   return (
     <main
-      className={`app-shell ${settings.skin === 'light' ? 'app-light' : 'app-dark'} w-screen h-[100dvh] overflow-hidden flex flex-col`}
+      ref={viewportRef}
+      className={`app-shell ${settings.skin === 'light' ? 'app-light' : 'app-dark'} w-screen h-[100dvh] overflow-hidden relative`}
       data-theme={settings.skin === 'light' ? 'light' : 'dark'}
       data-skin={settings.skin}
       style={undefined}
     >
+      <div style={slotStyle(viewportLayout.console)} className="relative">
       <header className="console-toolbar">
         <div className="deck-load-area">
           <span className="deck-label">DECK A</span>
           <span className="track-name">{tracks.A?.name || ''}</span>
+          <div className="console-modal-badges" aria-live="polite">
+            {synthMode === 'background' && <span className="console-modal-badge badge-synth">🎹 TASTIERA ON</span>}
+            {karaokeMode === 'background' && <span className="console-modal-badge badge-karaoke">🎤 KARAOKE ON</span>}
+          </div>
         </div>
 
         <div className="toolbar-center">
@@ -481,13 +682,13 @@ function App() {
                 </button>
               ))}
               <div className="cascade-divider" />
-              <button type="button" className="cascade-action" onClick={() => { setKaraokeOpen(true); setMenuOpen(false) }}>
+              <button type="button" className="cascade-action" onClick={() => { openKaraoke(); setMenuOpen(false) }}>
                 <Mic2 size={15} /><span>KARAOKE</span>
               </button>
               <button type="button" className="cascade-action" onClick={() => { setWirelessOpen(true); setMenuOpen(false) }}>
                 <Cast size={15} /><span>WIRELESS / TV</span>
               </button>
-              <button type="button" className="cascade-action" onClick={() => { setPianoOpen(true); setMenuOpen(false) }}>
+              <button type="button" className="cascade-action" onClick={() => { openPiano(); setMenuOpen(false) }}>
                 <Music2 size={15} /><span>PIANO SYNTH</span>
               </button>
               <button type="button" className="cascade-action" onClick={() => { setAiProducerOpen(true); setMenuOpen(false) }}>
@@ -560,6 +761,7 @@ function App() {
           <Mixer
             className="four-deck-mixer"
             fourDeck
+            onAIMixLive={handleAIMixLive}
             tracks={tracks}
             libraryTracks={libraryTracks}
             libraryFiles={libraryFiles}
@@ -644,6 +846,7 @@ function App() {
                   <Mixer
                     className="starter-overlay-mixer"
                     hideCrossfader
+                    onAIMixLive={handleAIMixLive}
                     tracks={tracks}
                     libraryTracks={libraryTracks}
                     libraryFiles={libraryFiles}
@@ -705,6 +908,7 @@ function App() {
           <Mixer
             automix={layout === 'AUTOMIX'}
             automixActive={automixActive}
+            onAIMixLive={handleAIMixLive}
             tracks={tracks}
             libraryTracks={libraryTracks}
             libraryFiles={libraryFiles}
@@ -733,6 +937,32 @@ function App() {
           <button type="button" aria-label="Chiudi avviso" onClick={() => setError(null)}><X size={14} /></button>
         </div>
       )}
+      </div>
+
+      <div style={slotStyle(viewportLayout.synth)} className="z-40">
+        <PianoSynthModal
+          mode={synthMode}
+          onModeChange={(mode) => applyModalMode('synth', mode)}
+          onClose={stopPiano}
+          bpm={120}
+          activeKey={null}
+          syncDeck='A'
+          syncPlayhead={0}
+          guidedPitchClasses={[]}
+          onSendToDeck={async (deck, file) => { const target = deckRef(deck).current; if (!target) throw new Error(`Deck ${deck} non disponibile`); await target.loadFile(file) }}
+        />
+      </div>
+
+      <div style={slotStyle(viewportLayout.karaoke)} className="z-40">
+        <KaraokeModal
+          mode={karaokeMode}
+          onModeChange={(mode) => applyModalMode('karaoke', mode)}
+          onClose={stopKaraoke}
+          tracks={tracks}
+          playheads={playheads}
+          onVideoTrackChange={handleVideoTrackChange}
+        />
+      </div>
 
       {settingsOpen && (
         <SettingsModal
@@ -759,9 +989,7 @@ function App() {
         onStartQueue={startLibraryQueue}
         onClose={() => setLibraryOpen(false)}
       />
-      <KaraokeModal open={karaokeOpen} tracks={tracks} playheads={playheads} onVideoTrackChange={handleVideoTrackChange} onClose={() => setKaraokeOpen(false)} />
       <WirelessOutputModal open={wirelessOpen} onClose={() => setWirelessOpen(false)} />
-      {pianoOpen && <PianoSynthModal bpm={120} activeKey={null} syncDeck='A' syncPlayhead={0} guidedPitchClasses={[]} onSendToDeck={async (deck, file) => { const target = deckRef(deck).current; if (!target) throw new Error(`Deck ${deck} non disponibile`); await target.loadFile(file) }} onClose={() => setPianoOpen(false)} />}
       {aiProducerOpen && (
         <AiProducerModal
           tracks={tracks}
@@ -774,6 +1002,9 @@ function App() {
           onGuideScale={setGuidedPitchClasses}
           onAutoMix={startLibraryQueue}
           onPlaylistChange={(files) => {
+            aiPlaylistRef.current = files
+            aiPlaylistIndexRef.current = 0
+            aiMixAutoTriggeredRef.current = false
             setLibraryFiles(files)
             setLibraryTracks(files.map((file) => {
               const bpmMatch = file.name.match(/(?:^|[\s._-])(\d{2,3}(?:\.\d+)?)\s*BPM(?:$|[\s._-])/i)

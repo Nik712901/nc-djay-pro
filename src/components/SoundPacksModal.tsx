@@ -146,7 +146,7 @@ Aaaaah-ah-ah!
 ]
 
 function localSampleUrl(sample: LocalSample): string {
-  return `/Campioni/${sample.category}/${sample.name}.wav`
+  return `./Campioni/${sample.category}/${sample.name}.wav`
 }
 
 export function SoundPacksModal({ activePack, padLabels, onSelectPack, onPreviewPack, onImportFiles, onClose }: SoundPacksModalProps) {
