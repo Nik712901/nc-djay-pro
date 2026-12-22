@@ -1,5 +1,4 @@
-// @ts-nocheck
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+﻿import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   CircleDot,
   Cast,
@@ -95,6 +94,8 @@ function App() {
   const automixTimer = useRef<number | null>(null)
   const modalModesRef = useRef({ synth: 'closed' as ModalMode, karaoke: 'closed' as ModalMode, deck: true })
   const viewportRef = useRef<HTMLElement>(null)
+  const consoleSlotRef = useRef<HTMLDivElement>(null)
+  const [consoleSlotSize, setConsoleSlotSize] = useState({ width: 0, height: 0 })
   const [viewportSize, setViewportSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
   const aiPlaylistRef = useRef<File[]>([])
   const aiPlaylistIndexRef = useRef(0)
@@ -436,7 +437,7 @@ function App() {
       }
     } catch (err) {
       console.error('Unable to run AI MIX Live', err)
-      setError('AI MIX Live si è interrotto. Verifica i file e i deck, poi riprova.')
+      setError('AI MIX Live si Ã¨ interrotto. Verifica i file e i deck, poi riprova.')
     } finally {
       aiMixActiveRef.current = false
       setAiMixActive(false)
@@ -517,13 +518,23 @@ function App() {
       }
     } catch (queueError) {
       console.error('Unable to play the library queue', queueError)
-      setError('La coda Automix è stata interrotta. Verifica i file audio e riprova.')
+      setError('La coda Automix Ã¨ stata interrotta. Verifica i file audio e riprova.')
     } finally {
       setAutomixActive(false)
     }
   }
 
   const deckState = (deck: DeckId) => engineState?.[`deck${deck}` as 'deckA' | 'deckB' | 'deckC' | 'deckD']
+
+  const showConsoleOnly = () => {
+    const current = modalModesRef.current
+    const nextSynth = current.synth === 'closed' ? 'closed' : 'background'
+    const nextKaraoke = current.karaoke === 'closed' ? 'closed' : 'background'
+    modalModesRef.current = { synth: nextSynth, karaoke: nextKaraoke, deck: true }
+    setSynthMode(nextSynth)
+    setKaraokeMode(nextKaraoke)
+    setDeckVisible(true)
+  }
 
   const applyModalMode = (which: 'synth' | 'karaoke', mode: ModalMode) => {
     const current = modalModesRef.current
@@ -571,61 +582,71 @@ function App() {
   const stopPiano = () => applyModalMode('synth', 'closed')
   const stopKaraoke = () => applyModalMode('karaoke', 'closed')
 
+  interface SlotRect { left: string; top: string; width: string; height: string }
+  const slotStyle = (slot: SlotRect): CSSProperties => ({
+    position: 'absolute',
+    left: slot.left,
+    top: slot.top,
+    width: slot.width,
+    height: slot.height,
+  })
+
   const viewportLayout = useMemo(() => {
-    const { width, height } = viewportSize
-    const full: ViewportRect = { left: 0, top: 0, width, height }
-    const synthSplit = synthMode === 'split'
-    const karaokeSplit = karaokeMode === 'split'
+    const synthActive = synthMode === 'split' || synthMode === 'fullscreen'
+    const karaokeActive = karaokeMode === 'split' || karaokeMode === 'fullscreen'
     const synthFull = synthMode === 'fullscreen'
     const karaokeFull = karaokeMode === 'fullscreen'
-    if (synthFull || karaokeFull) {
-      return {
-        console: null as ViewportRect | null,
-        synth: (synthFull ? full : null) as ViewportRect | null,
-        karaoke: (karaokeFull ? full : null) as ViewportRect | null,
-      }
-    }
-    if (deckVisible && (synthSplit || karaokeSplit)) {
-      const splitCount = Number(synthSplit) + Number(karaokeSplit)
-      if (splitCount === 2) {
-        if (width > height) {
-          return {
-            console: { left: 0, top: 0, width: width / 2, height } as ViewportRect,
-            synth: (synthSplit ? { left: width / 2, top: 0, width: width / 2, height } : null) as ViewportRect | null,
-            karaoke: (karaokeSplit ? { left: width / 2, top: 0, width: width / 2, height } : null) as ViewportRect | null,
-          }
-        }
-        return {
-          console: { left: 0, top: 0, width, height: height / 2 } as ViewportRect,
-          synth: (synthSplit ? { left: 0, top: height / 2, width, height: height / 2 } : null) as ViewportRect | null,
-          karaoke: (karaokeSplit ? { left: 0, top: height / 2, width, height: height / 2 } : null) as ViewportRect | null,
-        }
-      }
-      return {
-        console: { left: 0, top: 0, width: width / 2, height } as ViewportRect,
-        synth: (synthSplit ? { left: width / 2, top: height / 2, width: width / 2, height: height / 2 } : null) as ViewportRect | null,
-        karaoke: (karaokeSplit ? { left: width / 2, top: 0, width: width / 2, height: height / 2 } : null) as ViewportRect | null,
-      }
-    }
-    return {
-      console: (deckVisible ? full : null) as ViewportRect | null,
-      synth: null as ViewportRect | null,
-      karaoke: null as ViewportRect | null,
-    }
-  }, [viewportSize.width, viewportSize.height, synthMode, karaokeMode, deckVisible])
 
-  const slotStyle = (rect: ViewportRect | null): CSSProperties => rect
-    ? {
-        position: 'absolute',
-        left: `${rect.left}px`,
-        top: `${rect.top}px`,
-        width: `${rect.width}px`,
-        height: `${rect.height}px`,
-        overflow: 'hidden',
-      }
-    : { display: 'none' }
+    if (synthFull) {
+      return { kind: 'full' as const, target: 'synth' as const }
+    }
+    if (karaokeFull) {
+      return { kind: 'full' as const, target: 'karaoke' as const }
+    }
+
+    const consoleSlot: SlotRect = { left: '0', top: '0', width: '100%', height: '100%' }
+    let karaokeSlot: SlotRect | null = null
+    let synthSlot: SlotRect | null = null
+
+    if (deckVisible && synthActive && karaokeActive) {
+      consoleSlot.width = '50%'
+      consoleSlot.height = '100%'
+      karaokeSlot = { left: '50%', top: '0', width: '50%', height: '50%' }
+      synthSlot = { left: '50%', top: '50%', width: '50%', height: '50%' }
+    } else if (deckVisible && karaokeActive) {
+      consoleSlot.width = '50%'
+      consoleSlot.height = '100%'
+      karaokeSlot = { left: '50%', top: '0', width: '50%', height: '100%' }
+    } else if (deckVisible && synthActive) {
+      consoleSlot.width = '50%'
+      consoleSlot.height = '100%'
+      synthSlot = { left: '50%', top: '0', width: '50%', height: '100%' }
+    } else if (!deckVisible && synthActive && karaokeActive) {
+      karaokeSlot = { left: '0', top: '0', width: '50%', height: '100%' }
+      synthSlot = { left: '50%', top: '0', width: '50%', height: '100%' }
+    } else if (!deckVisible && karaokeActive) {
+      karaokeSlot = { left: '0', top: '0', width: '100%', height: '100%' }
+    } else if (!deckVisible && synthActive) {
+      synthSlot = { left: '0', top: '0', width: '100%', height: '100%' }
+    }
+
+    return { kind: 'split' as const, consoleSlot, karaokeSlot, synthSlot }
+  }, [synthMode, karaokeMode, deckVisible])
 
   const variant = layout === 'STARTER' ? 'starter' : 'classic'
+
+  const isSplitConsole = viewportLayout.kind === 'split' && Boolean(viewportLayout.consoleSlot)
+  useEffect(() => {
+    const element = consoleSlotRef.current
+    if (!element) return
+    const update = () => setConsoleSlotSize({ width: element.clientWidth, height: element.clientHeight })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [isSplitConsole])
+
+  const consoleScale = Math.max(0.01, consoleSlotSize.width / 1420)
 
   return (
     <main
@@ -633,16 +654,30 @@ function App() {
       className={`app-shell ${settings.skin === 'light' ? 'app-light' : 'app-dark'} w-screen h-[100dvh] overflow-hidden relative`}
       data-theme={settings.skin === 'light' ? 'light' : 'dark'}
       data-skin={settings.skin}
-      style={undefined}
     >
-      <div style={slotStyle(viewportLayout.console)} className="relative">
-      <header className="console-toolbar">
+      {viewportLayout.kind === 'split' && (
+        <div ref={consoleSlotRef} style={slotStyle(viewportLayout.consoleSlot)} className="z-10 overflow-hidden min-h-0 w-full h-full flex flex-col">
+          <div
+            className="split-console-scale"
+            style={{
+              position: 'absolute',
+              left: '50%',
+              top: 0,
+              width: 1420,
+              height: 820,
+              marginLeft: -710,
+              transform: `scale(${consoleScale})`,
+              transformOrigin: 'center left',
+            }}
+          >
+            <div className="split-console-wrap h-full min-h-0 w-full overflow-hidden relative flex flex-col">
+              <header className="console-toolbar shrink-0 z-10">
         <div className="deck-load-area">
           <span className="deck-label">DECK A</span>
           <span className="track-name">{tracks.A?.name || ''}</span>
           <div className="console-modal-badges" aria-live="polite">
-            {synthMode === 'background' && <span className="console-modal-badge badge-synth">🎹 TASTIERA ON</span>}
-            {karaokeMode === 'background' && <span className="console-modal-badge badge-karaoke">🎤 KARAOKE ON</span>}
+            {synthMode === 'background' && <button type="button" className="console-modal-badge badge-synth" onClick={openPiano}>● TASTIERA ON</button>}
+            {karaokeMode === 'background' && <button type="button" className="console-modal-badge badge-karaoke" onClick={openKaraoke}>● KARAOKE ON</button>}
           </div>
         </div>
 
@@ -670,6 +705,9 @@ function App() {
                 {mode}
               </button>
             ))}
+          <button type="button" className="deck-chip" onClick={showConsoleOnly} title="Riporta la Consolle DJ al 100%" aria-label="Solo Consolle">SOLO CONSOLLE</button>
+          {synthMode === 'split' && <button type="button" className="console-modal-badge badge-synth" onClick={() => applyModalMode('synth', 'fullscreen')}>🎹 TASTIERA</button>}
+          {karaokeMode === 'split' && <button type="button" className="console-modal-badge badge-karaoke" onClick={() => applyModalMode('karaoke', 'fullscreen')}>🎤 KARAOKE</button>}
           </div>
         </div>
           {menuOpen && (
@@ -678,19 +716,27 @@ function App() {
               {['CLASSIC', 'STARTER', 'AUTOMIX', '4 DECK'].map((mode) => (
                 <button key={mode} type="button" className={`layout-choice ${layout === mode ? 'selected' : ''}`} onClick={() => { setLayout(mode as LayoutMode); setMenuOpen(false) }}>
                   <span>{mode}</span>
-                  <span className="layout-chevron">›</span>
+                  <span className="layout-chevron">•</span>
                 </button>
               ))}
               <div className="cascade-divider" />
-              <button type="button" className="cascade-action" onClick={() => { openKaraoke(); setMenuOpen(false) }}>
-                <Mic2 size={15} /><span>KARAOKE</span>
-              </button>
+              <div className="cascade-action-row flex items-center gap-2">
+                <button type="button" className="cascade-action flex-1" onClick={() => { openKaraoke(); setMenuOpen(false) }}>
+                  <Mic2 size={15} /><span>KARAOKE</span>
+                </button>
+                <button type="button" className="layout-direct-btn" aria-label="Karaoke in affiancata" onClick={(e) => { e.stopPropagation(); applyModalMode('karaoke', 'split') }}>AFFIANCA</button>
+                <button type="button" className="layout-direct-btn" aria-label="Karaoke schermo intero" onClick={(e) => { e.stopPropagation(); applyModalMode('karaoke', 'fullscreen') }}>INTERO</button>
+              </div>
               <button type="button" className="cascade-action" onClick={() => { setWirelessOpen(true); setMenuOpen(false) }}>
                 <Cast size={15} /><span>WIRELESS / TV</span>
               </button>
-              <button type="button" className="cascade-action" onClick={() => { openPiano(); setMenuOpen(false) }}>
-                <Music2 size={15} /><span>PIANO SYNTH</span>
-              </button>
+              <div className="cascade-action-row flex items-center gap-2">
+                <button type="button" className="cascade-action flex-1" onClick={() => { openPiano(); setMenuOpen(false) }}>
+                  <Music2 size={15} /><span>PIANO SYNTH</span>
+                </button>
+                <button type="button" className="layout-direct-btn" aria-label="Piano synth in affiancata" onClick={(e) => { e.stopPropagation(); applyModalMode('synth', 'split') }}>AFFIANCA</button>
+                <button type="button" className="layout-direct-btn" aria-label="Piano synth schermo intero" onClick={(e) => { e.stopPropagation(); applyModalMode('synth', 'fullscreen') }}>INTERO</button>
+              </div>
               <button type="button" className="cascade-action" onClick={() => { setAiProducerOpen(true); setMenuOpen(false) }}>
                 <Sparkles size={15} /><span>AI STUDIO</span>
               </button>
@@ -739,15 +785,13 @@ function App() {
       {layout === '4 DECK' ? (
         <div className="four-deck-console">
           <div className="four-deck-side">
-            {['A', 'C'].map((deck) => (
+            {(['A', 'C'] as const).map((deck) => (
               <Deck
                 key={deck}
                 ref={deckRef(deck)}
-                // @ts-nocheck
-                deck={deck as DeckId}
+                deck={deck}
                 compact
                 fourDeck
-// @ts-nocheck
                 trackInfo={tracks[deck]}
                 playhead={playheads[deck]}
                 platterProtection={settings.platterProtection}
@@ -780,15 +824,13 @@ function App() {
             }}
           />
           <div className="four-deck-side">
-            {['B', 'D'].map((deck) => (
+            {(['B', 'D'] as const).map((deck) => (
               <Deck
                 key={deck}
                 ref={deckRef(deck)}
-                // @ts-nocheck
-                deck={deck as DeckId}
+                deck={deck}
                 compact
                 fourDeck
-// @ts-nocheck
                 trackInfo={tracks[deck]}
                 playhead={playheads[deck]}
                 platterProtection={settings.platterProtection}
@@ -831,10 +873,10 @@ function App() {
                 <div className="starter-center-panel-body flex-1 min-h-0 w-full overflow-auto no-scrollbar">
               {starterPanel === 'FX' && (
                 <section className="starter-fx-panel" aria-label="Effetti deck">
-                  {['A', 'B'].map((deck) => (
+                  {(['A', 'B'] as const).map((deck) => (
                     <div className="starter-fx-deck" key={deck}>
                       <strong>DECK {deck}</strong>
-                      {['ECHO', 'REVERB', 'FLANGER', 'STEM'].map((fx) => (
+                      {(['ECHO', 'REVERB', 'FLANGER', 'STEM'] as const).map((fx) => (
                         <button type="button" key={fx} aria-pressed={starterFX[deck][fx]} className={starterFX[deck][fx] ? 'active' : ''} onClick={() => toggleStarterFX(deck, fx)}>{fx}</button>
                       ))}
                     </div>
@@ -903,7 +945,7 @@ function App() {
           </div>
         </div>
       ) : (
-        <div className={`console-main layout-${layout.toLowerCase()}`}>
+        <div className={`console-main layout-${layout.toLowerCase()} flex-1 min-h-0 h-full overflow-hidden`}>
           <Deck ref={deckARef} deck="A" variant={variant} trackInfo={tracks.A} playhead={playheads.A} platterProtection={settings.platterProtection} deckStyle={deckStyle} onTrackLoaded={handleTrackLoaded} onTrackAnalyzed={handleTrackAnalyzed} onTrackLoadError={handleTrackLoadError} />
           <Mixer
             automix={layout === 'AUTOMIX'}
@@ -938,33 +980,78 @@ function App() {
         </div>
       )}
       </div>
-
-      <div style={slotStyle(viewportLayout.synth)} className="z-40">
-        <PianoSynthModal
-          mode={synthMode}
-          onModeChange={(mode) => applyModalMode('synth', mode)}
-          onClose={stopPiano}
-          bpm={120}
-          activeKey={null}
-          syncDeck='A'
-          syncPlayhead={0}
-          guidedPitchClasses={[]}
-          onSendToDeck={async (deck, file) => { const target = deckRef(deck).current; if (!target) throw new Error(`Deck ${deck} non disponibile`); await target.loadFile(file) }}
-        />
       </div>
+    </div>
+  )}
 
-      <div style={slotStyle(viewportLayout.karaoke)} className="z-40">
-        <KaraokeModal
-          mode={karaokeMode}
-          onModeChange={(mode) => applyModalMode('karaoke', mode)}
-          onClose={stopKaraoke}
-          tracks={tracks}
-          playheads={playheads}
-          onVideoTrackChange={handleVideoTrackChange}
-        />
-      </div>
+      {viewportLayout.kind === 'full' && viewportLayout.target === 'synth' && (
+        <div className="absolute inset-0 z-40">
+          <PianoSynthModal
+            mode={synthMode}
+            onModeChange={(mode) => applyModalMode('synth', mode)}
+            onClose={stopPiano}
+            bpm={120}
+            activeKey={null}
+            syncDeck="A"
+            syncPlayhead={0}
+            guidedPitchClasses={[]}
+            onSendToDeck={async (deck, file) => { const target = deckRef(deck).current; if (!target) throw new Error(`Deck ${deck} non disponibile`); await target.loadFile(file) }}
+          />
+        </div>
+      )}
+      {viewportLayout.kind === 'full' && viewportLayout.target === 'karaoke' && (
+        <div className="absolute inset-0 z-40">
+          <KaraokeModal
+            mode={karaokeMode}
+            onModeChange={(mode) => applyModalMode('karaoke', mode)}
+            onClose={stopKaraoke}
+            tracks={tracks}
+            playheads={playheads}
+            onVideoTrackChange={handleVideoTrackChange}
+          />
+        </div>
+      )}
 
-      {settingsOpen && (
+      {viewportLayout.kind === 'split' && viewportLayout.karaokeSlot && (
+        <div style={slotStyle(viewportLayout.karaokeSlot)} className="z-40 overflow-hidden border-l border-zinc-800">
+          <KaraokeModal
+            mode={karaokeMode}
+            onModeChange={(mode) => applyModalMode('karaoke', mode)}
+            onClose={stopKaraoke}
+            tracks={tracks}
+            playheads={playheads}
+            onVideoTrackChange={handleVideoTrackChange}
+          />
+        </div>
+      )}
+      {viewportLayout.kind === 'split' && viewportLayout.synthSlot && (
+        <div style={slotStyle(viewportLayout.synthSlot)} className="z-40 overflow-hidden border-l border-zinc-800">
+          <PianoSynthModal
+            mode={synthMode}
+            onModeChange={(mode) => applyModalMode('synth', mode)}
+            onClose={stopPiano}
+            bpm={120}
+            activeKey={null}
+            syncDeck="A"
+            syncPlayhead={0}
+            guidedPitchClasses={[]}
+            onSendToDeck={async (deck, file) => { const target = deckRef(deck).current; if (!target) throw new Error(`Deck ${deck} non disponibile`); await target.loadFile(file) }}
+          />
+        </div>
+      )}
+
+      {karaokeMode === 'background' && (
+        <div style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden', pointerEvents: 'none' }} aria-hidden="true">
+          <KaraokeModal mode="background" onModeChange={(mode) => applyModalMode('karaoke', mode)} onClose={stopKaraoke} tracks={tracks} playheads={playheads} onVideoTrackChange={handleVideoTrackChange} />
+        </div>
+      )}
+      {synthMode === 'background' && (
+        <div style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden', pointerEvents: 'none' }} aria-hidden="true">
+          <PianoSynthModal mode="background" onModeChange={(mode) => applyModalMode('synth', mode)} onClose={stopPiano} bpm={120} activeKey={null} syncDeck="A" syncPlayhead={0} guidedPitchClasses={[]} onSendToDeck={async (deck, file) => { const target = deckRef(deck).current; if (!target) throw new Error(`Deck ${deck} non disponibile`); await target.loadFile(file) }} />
+        </div>
+      )}
+
+  {settingsOpen && (
         <SettingsModal
           settings={settings}
           masterVolume={engineState?.master.volume ?? settings.masterVolume}

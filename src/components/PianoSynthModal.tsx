@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Music2, Square, X, Zap } from 'lucide-react'
 import { audioEngine, SAMPLER_PADS, type DeckId } from '../audio/AudioEngine'
 import { MathSoundLab } from '../audio/MathSoundLab'
@@ -1186,6 +1186,9 @@ function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
   return new Blob([view.buffer], { type: 'audio/wav' })
 }
 
+const ARRANGER_DESIGN_W = 1360
+const ARRANGER_DESIGN_H = 740
+
 export function PianoSynthModal({
   mode,
   onModeChange,
@@ -1267,6 +1270,8 @@ export function PianoSynthModal({
   const [djFxPadsOpen, setDjFxPadsOpen] = useState(false)
   const waveformRef = useRef<HTMLCanvasElement>(null)
   const analyserRef = useRef<AnalyserNode | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [slotSize, setSlotSize] = useState<{ w: number; h: number } | null>(null)
   const waveformAnimRef = useRef<number | null>(null)
   const [partLevels, setPartLevels] = useState(() => Array.from({ length: 8 }, (_, index) => audioEngine.getArrangerPartLevel(index)))
   const [masterLevel, setMasterLevel] = useState(() => audioEngine.getArrangerPartLevel(0))
@@ -1289,6 +1294,36 @@ export function PianoSynthModal({
   const vocoderChain = useRef<VocoderChain | null>(null)
   const vocoderRef = useRef(vocoder)
   vocoderRef.current = vocoder
+
+  const arrangerScale = useMemo(() => {
+    if (!slotSize) return 1
+    if (mode !== 'split' && mode !== 'fullscreen') return 1
+    return Math.max(0.01, Math.min(slotSize.w / ARRANGER_DESIGN_W, slotSize.h / ARRANGER_DESIGN_H))
+  }, [slotSize, mode])
+
+  const rootStyle: CSSProperties = {
+    position: 'relative',
+    width: '100%',
+    height: '100%',
+    zIndex: 1,
+    padding: 0,
+    background: '#0c0d10',
+    overflow: 'hidden',
+  }
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1]
+      if (!entry) return
+      const { width, height } = entry.contentRect
+      setSlotSize((current) => current?.w === width && current?.h === height ? current : { w: width, h: height })
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
   const loopVoices = useRef<Array<{ voice: PianoNoteVoice; endsAt: number }>>([])
   const loopStartRef = useRef(0)
   const lastTriggeredMidi = useRef<number | null>(null)
@@ -3401,17 +3436,34 @@ export function PianoSynthModal({
   }
 
   return (
-    <div className={`fixed inset-0 z-50 w-screen h-screen bg-[#0c0d10] flex flex-col justify-between p-2 overflow-hidden ${mode !== 'closed' ? 'is-partitioned' : ''} ${mode === 'fullscreen' ? 'is-fullscreen' : ''}`} role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) handleStop()
-    }}>
-      <section
-        className={`feature-modal piano-synth-modal arranger-widescreen arranger-pa5x hardware-frame arranger-theme-${arrangerTheme} m-0 h-full max-h-none w-full max-w-none rounded-none border-0`}
-        data-arranger-theme={arrangerTheme}
-        style={{ width: '100%', height: '100%', maxWidth: 'none', maxHeight: 'none', margin: 0, border: 0, borderRadius: 0, boxShadow: 'none', overflow: 'hidden' }}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="piano-synth-title"
+    <div ref={containerRef} className={`relative w-full h-full overflow-hidden bg-[#0c0d10] ${mode !== 'closed' ? 'is-partitioned' : ''} ${mode === 'fullscreen' ? 'is-fullscreen' : ''}`} style={rootStyle} role="presentation">
+      <div
+        className="absolute left-1/2 top-0"
+        style={{
+          width: ARRANGER_DESIGN_W,
+          height: ARRANGER_DESIGN_H,
+          transform: `translateX(-50%) scale(${arrangerScale})`,
+          transformOrigin: 'top center',
+        }}
       >
+        <section
+          className={`feature-modal piano-synth-modal arranger-widescreen arranger-pa5x hardware-frame arranger-theme-${arrangerTheme} m-0 h-full max-h-none w-full max-w-none rounded-none border-0`}
+          data-arranger-theme={arrangerTheme}
+          style={{
+            width: '100%',
+            height: '100%',
+            maxWidth: 'none',
+            maxHeight: 'none',
+            margin: 0,
+            border: 0,
+            borderRadius: 0,
+            boxShadow: 'none',
+            overflow: 'hidden',
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="piano-synth-title"
+        >
         <span className="arranger-wood-cheek cheek-left" aria-hidden="true" />
         <span className="arranger-wood-cheek cheek-right" aria-hidden="true" />
         <span className="hardware-screw tl" aria-hidden="true" /><span className="hardware-screw tr" aria-hidden="true" /><span className="hardware-screw bl" aria-hidden="true" /><span className="hardware-screw br" aria-hidden="true" />
@@ -3432,7 +3484,7 @@ export function PianoSynthModal({
             </div>
             <div className="arranger-quick-controls" role="group" aria-label="Modalità Arranger">
               <button type="button" className={`quick-control-btn ${mode === 'split' ? 'active' : ''}`} aria-pressed={mode === 'split'} onClick={() => onModeChange('split')}>AFFIANCA CONSOLLE</button>
-              <button type="button" className={`quick-control-btn is-fullscreen ${mode === 'fullscreen' ? 'active' : ''}`} aria-pressed={mode === 'fullscreen'} onClick={() => onModeChange(mode === 'fullscreen' ? 'split' : 'fullscreen')}>SCHERMO INTERO</button>
+              <button type="button" className={`quick-control-btn ${mode === 'fullscreen' ? 'active' : ''}`} aria-pressed={mode === 'fullscreen'} onClick={() => onModeChange('fullscreen')}>SCHERMO INTERO</button>
               <button type="button" className={`quick-control-btn is-background ${mode === 'background' ? 'active' : ''}`} aria-pressed={mode === 'background'} onClick={() => onModeChange('background')}>IN BACKGROUND</button>
               <button type="button" className="quick-control-btn quick-control-stop" onClick={handleStop} aria-label="Stop e chiudi Arranger">X STOP</button>
             </div>
@@ -4249,6 +4301,7 @@ export function PianoSynthModal({
         </div>
         {error && <p className="music-modal-error" role="alert">{error}</p>}
       </section>
+      </div>
   </div>
 )
 }

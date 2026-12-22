@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Mic2, Music2, Pause, Play, RotateCcw, Trash2, Upload, Video, Text } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Mic2, MonitorPlay, Music2, Pause, Play, RotateCcw, Trash2, Upload, Video, Text } from 'lucide-react'
 import { audioEngine, type DeckId, type EngineState, type TrackInfo } from '../audio/AudioEngine'
 import { MidiKaraokePlayer, parseStandardMidi } from '../audio/MidiKaraokeEngine'
-import { STAGE_CHANNEL, type StageLyricLine, type StagePayload } from './stageSync'
+import { STAGE_CHANNEL, openStageDisplay, type StageLyricLine, type StagePayload } from './stageSync'
 import type { ModalMode } from './modalModes'
+
+type KaraokeTextSize = 'M' | 'L' | 'XL'
+type KaraokeTextColor = 'gold' | 'neon' | 'white'
 
 interface KaraokeModalProps {
   mode: ModalMode
@@ -81,13 +84,19 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
   const [midiTime, setMidiTime] = useState(0)
   const [midiPlaying, setMidiPlaying] = useState(false)
   const [melodyMuted, setMelodyMuted] = useState(false)
+  const [textSize, setTextSize] = useState<KaraokeTextSize>('L')
+  const [textColor, setTextColor] = useState<KaraokeTextColor>('gold')
+  const [micEnabled, setMicEnabled] = useState(false)
+  const [micReverb, setMicReverb] = useState(0.25)
+  const [tvOpen, setTvOpen] = useState(false)
   const [engineState, setEngineState] = useState<EngineState | null>(null)
   const [musicVolume, setMusicVolume] = useState(() => audioEngine.getChannelVolume('A'))
   const [micVolume, setMicVolume] = useState(() => audioEngine.getMicVolume())
   const [error, setError] = useState<string | null>(null)
   const [textEditorOpen, setTextEditorOpen] = useState(false)
-  const lyricsRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
+  const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const tvWindowRef = useRef<Window | null>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const videoInputRef = useRef<HTMLInputElement>(null)
   const youtubeLinkRef = useRef<HTMLInputElement>(null)
@@ -107,6 +116,16 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
   const currentLine = lines.reduce((active, line, index) => line.time <= mediaPosition ? index : active, -1)
   const deckState = engineState?.[`deck${deck}` as 'deckA' | 'deckB' | 'deckC' | 'deckD']
   const isPlaying = midiFileName ? midiPlaying : Boolean(deckState?.isPlaying)
+
+  const bpm = activeTrack?.bpm && activeTrack.bpm > 0 ? activeTrack.bpm : 120
+  const beatDuration = 60 / bpm
+  const currentBar = Math.floor(mediaPosition / (4 * beatDuration)) + 1
+  const currentBeat = Math.floor(mediaPosition / beatDuration) % 4 + 1
+  const trackTitle = midiFileName ? 'MIDI KARAOKE' : activeTrack?.name || 'BRANO NON CARICATO'
+  const trackMeta = `DECK ${deck} · ${Math.round(bpm)} BPM · KEY ${keyShift >= 0 ? '+' : ''}${keyShift}${vocalReduction ? ' · VOCAL REMOVER ON' : ''}`
+  const visibleIndexes = currentLine >= 0
+    ? [currentLine - 2, currentLine - 1, currentLine, currentLine + 1, currentLine + 2].filter((index) => index >= 0 && index < lines.length)
+    : []
 
   useEffect(() => {
     return audioEngine.subscribe(setEngineState)
@@ -139,18 +158,6 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
   }, [isOpen])
 
   useEffect(() => {
-    if (!isOpen || currentLine < 0) return
-    const stage = lyricsRef.current
-    const line = stage?.querySelector<HTMLElement>(`[data-lyric-index="${currentLine}"]`)
-    if (stage && line) {
-      stage.scrollTo({
-        top: line.offsetTop - stage.clientHeight / 2 + line.offsetHeight / 2,
-        behavior: 'smooth',
-      })
-    }
-  }, [isOpen, currentLine])
-
-  useEffect(() => {
     if (!midiPlaying) return
     const timer = window.setInterval(() => {
       const player = midiPlayerRef.current
@@ -164,9 +171,99 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
 
   useEffect(() => () => midiPlayerRef.current?.dispose(), [])
 
+  useEffect(() => {
+    if (!tvOpen) return
+    const timer = window.setInterval(() => {
+      if (tvWindowRef.current?.closed) setTvOpen(false)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [tvOpen])
+
+  useEffect(() => {
+    return () => {
+      tvWindowRef.current?.close()
+      void audioEngine.setMicEnabled(false).catch(() => {})
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isOpen) return
+    const canvas = spectrumCanvasRef.current
+    if (!canvas) return
+    const context = canvas.getContext('2d')
+    if (!context) return
+    let frame = 0
+    const draw = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const width = canvas.clientWidth || canvas.width / dpr
+      const height = canvas.clientHeight || canvas.height / dpr
+      if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
+        canvas.width = Math.floor(width * dpr)
+        canvas.height = Math.floor(height * dpr)
+      }
+      context.setTransform(dpr, 0, 0, dpr, 0, 0)
+      context.clearRect(0, 0, width, height)
+      const data = audioEngine.getFrequencyData(deck)
+      const bars = 64
+      const gap = 2
+      const barWidth = Math.max(1, (width - gap * (bars - 1)) / bars)
+      const now = performance.now()
+      for (let index = 0; index < bars; index += 1) {
+        const dataIndex = Math.floor(Math.pow(index / bars, 1.7) * Math.max(data ? data.length : 0, 1) * 0.92)
+        let value = data ? Number(data[dataIndex] ?? 0) : 0
+        if (!data || !isPlaying) value = 8 + Math.sin(now / 260 + index * 0.55) * 7
+        const barHeight = Math.max(2, (value / 255) * height * 0.92)
+        const x = index * (barWidth + gap)
+        const y = height - barHeight
+        const gradient = context.createLinearGradient(0, height, 0, y)
+        const primary = textColor === 'gold' ? '#ffd166' : textColor === 'neon' ? '#54f7ff' : '#ffffff'
+        gradient.addColorStop(0, primary)
+        gradient.addColorStop(0.55, 'rgba(10, 132, 255, .85)')
+        gradient.addColorStop(1, 'rgba(10, 132, 255, .08)')
+        context.fillStyle = gradient
+        context.globalAlpha = 0.9
+        context.fillRect(x, y, barWidth, barHeight)
+      }
+      context.globalAlpha = 1
+      frame = requestAnimationFrame(draw)
+    }
+    draw()
+    return () => cancelAnimationFrame(frame)
+  }, [isOpen, deck, isPlaying, textColor])
+
+  const backdropStyle: CSSProperties = partitioned
+    ? {
+        position: 'relative',
+        width: '100%',
+        height: '100%',
+        zIndex: 1,
+        padding: 0,
+        background: 'transparent',
+        backdropFilter: 'none',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'stretch',
+        justifyContent: 'stretch',
+        overflow: 'hidden',
+      }
+    : {}
+
+  const sectionStyle: CSSProperties = {
+    width: '100%',
+    height: '100%',
+    position: 'relative',
+    minHeight: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    ...(partitioned
+      ? { padding: 0, border: 0, borderRadius: 0, boxShadow: 'none', margin: 0 }
+      : {}),
+  }
+
   if (!isOpen) return null
 
   const toggleVocalReduction = () => {
+    if (midiFileName) return
     const enabled = !vocalReduction
     audioEngine.setVocalReduction(deck, enabled)
     setVocalReduction(enabled)
@@ -197,6 +294,37 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
     setKeyShift(value)
     if (midiFileName) midiPlayerRef.current?.setKeyShift(value)
     else audioEngine.setKeyShift(deck, value)
+  }
+
+  const openPopout = () => {
+    const popup = openStageDisplay()
+    if (!popup) {
+      setError('Impossibile aprire lo schermo TV. Consenti le popup dal browser e riprova.')
+      return
+    }
+    tvWindowRef.current = popup
+    setTvOpen(true)
+  }
+
+  const toggleMic = async () => {
+    try {
+      if (micEnabled) {
+        await audioEngine.setMicEnabled(false)
+        setMicEnabled(false)
+      } else {
+        await audioEngine.setMicEnabled(true)
+        setMicEnabled(true)
+        audioEngine.setMicReverb(micReverb)
+      }
+    } catch (micError) {
+      console.error('Unable to toggle live microphone', micError)
+      setError('Impossibile attivare il microfono. Verifica i permessi e un microfono collegato.')
+    }
+  }
+
+  const changeMicReverb = (value: number) => {
+    setMicReverb(value)
+    audioEngine.setMicReverb(value)
   }
 
   const clearMidi = () => {
@@ -305,6 +433,8 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
       setVideoTrack(track)
       setVideoUrl(audioEngine.getVideoTrackUrl(deck))
       setKeyShift(0)
+      setVocalReduction(true)
+      audioEngine.setVocalReduction(deck, true)
       setError(null)
       onVideoTrackChange(deck, track)
       await audioEngine.play(deck)
@@ -315,11 +445,6 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
       onVideoTrackChange(deck, null)
       setError('Impossibile caricare il video. Verifica formato e codec del file MP4, WebM, MOV, AVI, MKV, MP3 o audio. I formati AVI/MKV richiedono un codec supportato dal browser.')
     }
-  }
-
-  const toggleFullscreen = () => {
-    onModeChange(fullscreen ? 'split' : 'fullscreen')
-    setError(null)
   }
 
   const stopPlayback = () => {
@@ -353,19 +478,21 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
     audioEngine.setKeyShift(deck, 0)
     setVocalReduction(false)
     setKeyShift(0)
+    setMicEnabled(false)
+    void audioEngine.setMicEnabled(false).catch(() => {})
+    tvWindowRef.current?.close()
+    setTvOpen(false)
     clearVideo()
     clearMidi()
     onClose()
   }
 
   return (
-    <div ref={containerRef} className={`feature-modal-backdrop karaoke-modal-backdrop ${partitioned ? 'is-partitioned' : ''} ${fullscreen ? 'is-fullscreen' : ''}`} role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget && !fullscreen) handleClose()
-    }}>
-      <section className={`feature-modal karaoke-modal karaoke-hardware hardware-frame ${fullscreen ? 'is-fullscreen' : ''}`} role="dialog" aria-modal="true" aria-labelledby="karaoke-title">
+    <div ref={containerRef} className={`feature-modal-backdrop karaoke-modal-backdrop ${partitioned ? 'is-partitioned' : ''} ${fullscreen ? 'is-fullscreen' : ''}`} style={backdropStyle} role="presentation">
+      <section className={`feature-modal karaoke-modal karaoke-hardware hardware-frame ${fullscreen ? 'is-fullscreen' : ''}`} style={sectionStyle} role="dialog" aria-modal="true" aria-labelledby="karaoke-title">
         <span className="hardware-screw tl" aria-hidden="true" /><span className="hardware-screw tr" aria-hidden="true" /><span className="hardware-screw bl" aria-hidden="true" /><span className="hardware-screw br" aria-hidden="true" />
         <h2 id="karaoke-title" className="sr-only">KARAOKE PRO</h2>
-        <div className="karaoke-top-bar">
+        <div className="karaoke-top-bar flex flex-wrap gap-1">
           <label>DECK
             <select value={deck} onChange={(event) => changeDeck(event.target.value as DeckId)}>
               {(['A', 'B', 'C', 'D'] as const).map((id) => <option key={id} value={id}>Deck {id}</option>)}
@@ -379,18 +506,57 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
           {!midiFileName && <button type="button" className={`feature-toggle ${vocalReduction ? 'active' : ''}`} aria-pressed={vocalReduction} onClick={toggleVocalReduction}><Mic2 size={14} /> VOCE {vocalReduction ? 'RIDOTTA' : 'ON'}</button>}
           <button type="button" className="feature-toggle" onClick={() => videoInputRef.current?.click()}><Video size={14} /> CARICA VIDEO</button>
           <div className="karaoke-youtube-row">
-            <input ref={youtubeLinkRef} type="text" placeholder="https://youtube.com/watch?v=... o youtu.be/..." className="karaoke-youtube-input" aria-label="Incolla link YouTube karaoke" />
-            <button type="button" className="feature-toggle" onClick={loadYouTubeLink}><Play size={14} /> CARICA YOUTUBE</button>
+            <input ref={youtubeLinkRef} type="text" placeholder="https://youtube.com/watch?v=... o youtu.be/..." className="karaoke-youtube-input min-w-0 flex-1 max-w-[160px] text-[10px]" aria-label="Incolla link YouTube karaoke" onKeyDown={(event) => { if (event.key === 'Enter') loadYouTubeLink() }} />
+            <button type="button" className="feature-toggle px-2 py-1 text-[9px]" onClick={loadYouTubeLink}><Play size={14} /> PLAY YOUTUBE</button>
           </div>
           <div className="karaoke-quick-controls" role="group" aria-label="Modalità Karaoke">
-            <button type="button" className={`quick-control-btn ${mode === 'split' ? 'active' : ''}`} aria-pressed={mode === 'split'} onClick={() => onModeChange('split')}>AFFIANCA CONSOLLE</button>
-            <button type="button" className={`quick-control-btn is-fullscreen ${fullscreen ? 'active' : ''}`} aria-pressed={fullscreen} onClick={toggleFullscreen}>SCHERMO INTERO</button>
-            <button type="button" className={`quick-control-btn is-background ${mode === 'background' ? 'active' : ''}`} aria-pressed={mode === 'background'} onClick={() => onModeChange('background')}>IN BACKGROUND</button>
-            <button type="button" className="quick-control-btn quick-control-stop" onClick={handleClose} aria-label="Stop e chiudi Karaoke">X STOP</button>
+            <button type="button" className={`quick-control-btn px-2 py-1 text-[9px] ${mode === 'split' ? 'active' : ''}`} aria-pressed={mode === 'split'} onClick={(e) => { e.stopPropagation(); onModeChange('split') }}>AFFIANCA CONSOLLE</button>
+            <button type="button" className={`quick-control-btn px-2 py-1 text-[9px] ${mode === 'fullscreen' ? 'active' : ''}`} aria-pressed={mode === 'fullscreen'} onClick={(e) => { e.stopPropagation(); onModeChange('fullscreen') }}>SCHERMO INTERO</button>
+            <button type="button" className={`quick-control-btn is-background px-2 py-1 text-[9px] ${mode === 'background' ? 'active' : ''}`} aria-pressed={mode === 'background'} onClick={() => onModeChange('background')}>IN BACKGROUND</button>
+            <button type="button" className="quick-control-btn quick-control-stop px-2 py-1 text-[9px]" onClick={handleClose} aria-label="Stop e chiudi Karaoke">X STOP</button>
           </div>
         </div>
+        <div className="karaoke-stage-bar">
+          <div className="stage-style-group">
+            <span className="stage-label">TESTO</span>
+            {(['M', 'L', 'XL'] as const).map((size) => (
+              <button
+                key={size}
+                type="button"
+                className={`stage-style-btn ${textSize === size ? 'active' : ''}`}
+                aria-pressed={textSize === size}
+                onClick={() => setTextSize(size)}
+              >
+                {size}
+              </button>
+            ))}
+          </div>
+          <div className="stage-color-group">
+            <span className="stage-label">COLORE</span>
+            <button type="button" className={`stage-style-btn ${textColor === 'gold' ? 'active' : ''}`} aria-pressed={textColor === 'gold'} onClick={() => setTextColor('gold')}>ORO</button>
+            <button type="button" className={`stage-style-btn ${textColor === 'neon' ? 'active' : ''}`} aria-pressed={textColor === 'neon'} onClick={() => setTextColor('neon')}>NEON</button>
+            <button type="button" className={`stage-style-btn ${textColor === 'white' ? 'active' : ''}`} aria-pressed={textColor === 'white'} onClick={() => setTextColor('white')}>BIANCO</button>
+          </div>
+          <div className="stage-mic-row">
+            <button type="button" className={`stage-action-btn ${micEnabled ? 'active' : ''}`} aria-pressed={micEnabled} onClick={toggleMic} aria-label="Microfono live">
+              <Mic2 size={13} /> MIC LIVE {micEnabled ? 'ON' : 'OFF'}
+            </button>
+            <div className="stage-reverb">
+              <span>ECO</span>
+              <input type="range" min="0" max="1" step="any" value={micReverb} onChange={(event) => changeMicReverb(Number(event.target.value))} aria-label="Riverbero microfono" />
+            </div>
+          </div>
+          <button type="button" className="stage-action-btn" onClick={openPopout} aria-label="Apri karaoke su schermo TV esterno">
+            <MonitorPlay size={13} /> POPOUT TV {tvOpen ? 'TV ATTIVA' : ''}
+          </button>
+          <button type="button" className={`stage-action-btn ${vocalReduction ? 'active' : ''}`} aria-pressed={vocalReduction} disabled={Boolean(midiFileName)} title={midiFileName ? 'Vocal remover non applicabile alla base MIDI' : 'Attiva il filtro elimina-voce centrale'} onClick={toggleVocalReduction} aria-label="Vocal remover">
+            <Mic2 size={13} /> VOCAL REMOVER {vocalReduction ? 'ON' : 'OFF'}
+          </button>
+        </div>
         <div className="karaoke-body flex flex-col overflow-hidden">
-          <div className={`lyrics-stage ${videoTrack ? 'has-video' : ''} ${isYoutube ? 'has-youtube' : ''} flex-1 min-w-0 overflow-hidden relative flex-col`}>
+          <div className={`lyrics-stage ${videoTrack ? 'has-video' : ''} ${isYoutube ? 'has-youtube' : ''} min-w-0 overflow-hidden relative`} data-text-size={textSize} data-text-color={textColor}>
+            <div className="stage-glow" />
+            <canvas ref={spectrumCanvasRef} className="stage-spectrum" aria-hidden="true" />
             {isYoutube && youtubeVideoId ? (
               <iframe
                 ref={iframeRef}
@@ -405,18 +571,47 @@ export function KaraokeModal({ mode, onModeChange, tracks, playheads, onVideoTra
             ) : (
               <video ref={videoRef} className="karaoke-video" aria-label="Video karaoke" preload="auto" playsInline autoPlay onPlay={() => setError(null)} onError={() => setError('Formatta o codec non supportati nel browser. Prova MP4 (H.264/HEVC), WebM (VP9/Opus) o MOV.')} />
             )}
-            {lines.length ? lines.map((line, index) => (
-              <p key={`${index}-${line.time}`} data-lyric-index={index} className={index === currentLine ? 'current' : index < currentLine ? 'past' : 'future'}>
-                {line.syllables
-                  ? line.syllables.map((syllable, syllableIndex) => (
-                      <span
-                        key={`${syllableIndex}-${syllable.time}`}
-                        className={`karaoke-syllable ${syllable.time <= mediaPosition ? 'sung' : ''}`}
-                      >{syllable.text}</span>
-                    ))
-                  : <p className="lyrics-placeholder">{midiFileName ? 'Il file MIDI non contiene testo sincronizzato.' : 'Carica o incolla i testi per avviare la visualizzazione.'}</p>}
-              </p>
-            )) : <p className="lyrics-placeholder">{midiFileName ? 'Il file MIDI non contiene testo sincronizzato.' : 'Carica o incolla i testi per avviare la visualizzazione.'}</p>}
+            <div className="stage-hud">
+              <div className="stage-track-badge">
+                <span className="stage-live-dot" />
+                <div className="stage-track-copy">
+                  <strong>{trackTitle}</strong>
+                  <span>{trackMeta}</span>
+                </div>
+              </div>
+              <div className="stage-beat-readout">
+                <span className="stage-beat-label">BATTUTA</span>
+                <strong>{currentBar}</strong>
+                <span className="stage-beat-sub">BEAT {currentBeat}/4</span>
+              </div>
+            </div>
+            <div className="stage-lyrics">
+              {visibleIndexes.map((index) => {
+                const line = lines[index]
+                if (!line) return null
+                const isCurrent = index === currentLine
+                return (
+                  <p
+                    key={`${index}-${line.time}`}
+                    data-lyric-index={index}
+                    data-text-size={textSize}
+                    data-text-color={textColor}
+                    className={`lyric-line ${isCurrent ? 'current' : index < currentLine ? 'past' : 'future'}`}
+                  >
+                    {line.syllables
+                      ? line.syllables.map((syllable, syllableIndex) => (
+                          <span
+                            key={`${syllableIndex}-${syllable.time}`}
+                            className={`karaoke-syllable ${syllable.time <= mediaPosition ? 'sung' : ''}`}
+                          >{syllable.text}</span>
+                        ))
+                      : line.text}
+                  </p>
+                )
+              })}
+              {lines.length === 0 && <p className="lyrics-placeholder">{midiFileName ? 'Il file MIDI non contiene testo sincronizzato.' : 'Carica o incolla i testi per avviare la visualizzazione.'}</p>}
+              {lines.length > 0 && currentLine < 0 && <p className="lyrics-placeholder">Pronto: premi PLAY per iniziare.</p>}
+            </div>
           </div>
           {textEditorOpen && (
             <label className="lyrics-editor absolute inset-6 z-30 bg-black/90 p-4 overflow-y-auto rounded-xl border border-white/20">
