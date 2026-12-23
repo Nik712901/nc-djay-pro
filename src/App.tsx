@@ -1,4 +1,5 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { createPortal } from 'react-dom'
 import {
   CircleDot,
   Cast,
@@ -59,6 +60,7 @@ function App() {
   const [deckStyle, setDeckStyle] = useState<'vinile' | 'moderno'>('vinile')
   const [settings, setSettings] = useState<AppSettings>(() => loadSavedSettings())
   const [menuOpen, setMenuOpen] = useState(false)
+  const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [synthMode, setSynthMode] = useState<ModalMode>('closed')
   const [karaokeMode, setKaraokeMode] = useState<ModalMode>('closed')
@@ -94,6 +96,7 @@ function App() {
   const automixTimer = useRef<number | null>(null)
   const modalModesRef = useRef({ synth: 'closed' as ModalMode, karaoke: 'closed' as ModalMode, deck: true })
   const viewportRef = useRef<HTMLElement>(null)
+  const headerRef = useRef<HTMLDivElement>(null)
   const consoleSlotRef = useRef<HTMLDivElement>(null)
   const [consoleSlotSize, setConsoleSlotSize] = useState({ width: 0, height: 0 })
   const [viewportSize, setViewportSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
@@ -127,6 +130,15 @@ function App() {
       window.removeEventListener('resize', update)
     }
   }, [])
+
+  useEffect(() => {
+    if (!menuOpen || !headerRef.current) {
+      setMenuAnchor(null)
+      return
+    }
+    const rect = headerRef.current.getBoundingClientRect()
+    setMenuAnchor({ x: rect.left + rect.width / 2, y: rect.bottom + 5 })
+  }, [menuOpen])
 
   useEffect(() => {
     const unlock = () => { void audioEngine.resume().catch(() => {}) }
@@ -671,9 +683,10 @@ function App() {
             }}
           >
             <div className="split-console-wrap h-full min-h-0 w-full overflow-hidden relative flex flex-col">
-              <header className="console-toolbar shrink-0 z-10">
+              <header ref={headerRef} className="console-toolbar shrink-0 z-10" style={{ overflow: 'visible' }}>
         <div className="deck-load-area">
           <span className="deck-label">DECK A</span>
+          <button type="button" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties} className="menu-btn relative z-[100] cursor-pointer pointer-events-auto" aria-label="Apri menu principale" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>MENU ▾</button>
           <span className="track-name">{tracks.A?.name || ''}</span>
           <div className="console-modal-badges" aria-live="polite">
             {synthMode === 'background' && <button type="button" className="console-modal-badge badge-synth" onClick={openPiano}>● TASTIERA ON</button>}
@@ -685,7 +698,7 @@ function App() {
           <button type="button" className="menu-orb" aria-label="Apri menu principale" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
             <CircleDot size={22} />
           </button>
-          <button type="button" className="toolbar-brand cursor-pointer relative z-50" aria-label="Apri menu principale" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
+          <button type="button" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties} className="toolbar-brand cursor-pointer relative z-[100] pointer-events-auto" aria-label="Apri menu principale" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
             dj.ncay <span className="ml-1 text-xs select-none">▾</span>
           </button>
         </div>
@@ -712,8 +725,8 @@ function App() {
           {karaokeMode === 'split' && <button type="button" className="console-modal-badge badge-karaoke" onClick={() => applyModalMode('karaoke', 'fullscreen')}>🎤 KARAOKE</button>}
           </div>
         </div>
-          {menuOpen && (
-              <div className="cascade-menu z-[9999]">
+          {menuOpen && menuAnchor && createPortal(
+              <div className="cascade-menu z-[9999]" style={{ position: 'fixed', left: menuAnchor.x - 121, top: menuAnchor.y }} onClick={(e) => e.stopPropagation()}>
               <div className="cascade-title">Modalità Layout</div>
               {['CLASSIC', 'STARTER', 'AUTOMIX', '4 DECK'].map((mode) => (
                 <button key={mode} type="button" className={`layout-choice ${layout === mode ? 'selected' : ''}`} onClick={() => { setLayout(mode as LayoutMode); setMenuOpen(false) }}>
@@ -780,7 +793,8 @@ function App() {
                 ))}
               </div>
               <div className="cascade-footnote">{midiStatus}</div>
-            </div>
+            </div>,
+            document.body
           )}
         </header>
 

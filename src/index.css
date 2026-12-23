@@ -669,6 +669,7 @@ select optgroup {
 .console-toolbar {
   position: relative;
   z-index: 40;
+  overflow: visible;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 112px minmax(0, 1fr);
   align-items: center;
@@ -773,6 +774,24 @@ select optgroup {
   font-style: italic;
   letter-spacing: 0.1em;
 }
+
+.menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-subtle);
+  border-radius: 6px;
+  color: var(--text-main);
+  background: var(--surface-control);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+.menu-btn:hover { border-color: rgba(212, 175, 55, 0.5); color: #d4af37; }
 
 .cascade-menu {
   position: absolute;
