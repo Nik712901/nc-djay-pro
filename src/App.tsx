@@ -685,7 +685,9 @@ function App() {
           <button type="button" className="menu-orb" aria-label="Apri menu principale" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
             <CircleDot size={22} />
           </button>
-          <span className="toolbar-brand">dj.ncay</span>
+          <button type="button" className="toolbar-brand cursor-pointer relative z-50" aria-label="Apri menu principale" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
+            dj.ncay <span className="ml-1 text-xs select-none">▾</span>
+          </button>
         </div>
         <div className="toolbar-right flex flex-wrap items-center justify-end gap-1.5 justify-self-end">
           <button type="button" className={`display-mode-toggle compact-toggle ${deckStyle === 'vinile' ? 'active' : ''}`}
@@ -711,7 +713,7 @@ function App() {
           </div>
         </div>
           {menuOpen && (
-            <div className="cascade-menu">
+              <div className="cascade-menu z-[9999]">
               <div className="cascade-title">Modalità Layout</div>
               {['CLASSIC', 'STARTER', 'AUTOMIX', '4 DECK'].map((mode) => (
                 <button key={mode} type="button" className={`layout-choice ${layout === mode ? 'selected' : ''}`} onClick={() => { setLayout(mode as LayoutMode); setMenuOpen(false) }}>
