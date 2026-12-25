@@ -99,6 +99,10 @@ function App() {
   const headerRef = useRef<HTMLDivElement>(null)
   const consoleSlotRef = useRef<HTMLDivElement>(null)
   const [consoleSlotSize, setConsoleSlotSize] = useState({ width: 0, height: 0 })
+  const karaokeSlotRef = useRef<HTMLDivElement>(null)
+  const [karaokeSlotSize, setKaraokeSlotSize] = useState({ width: 0, height: 0 })
+  const synthSlotRef = useRef<HTMLDivElement>(null)
+  const [synthSlotSize, setSynthSlotSize] = useState({ width: 0, height: 0 })
   const [viewportSize, setViewportSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
   const aiPlaylistRef = useRef<File[]>([])
   const aiPlaylistIndexRef = useRef(0)
@@ -658,7 +662,30 @@ function App() {
     return () => observer.disconnect()
   }, [isSplitConsole])
 
-  const consoleScale = Math.max(0.01, consoleSlotSize.width / 1420)
+  const consoleScale = Math.max(0.01, consoleSlotSize.width / 1440)
+
+  useEffect(() => {
+    const element = karaokeSlotRef.current
+    if (!element) return
+    const update = () => setKaraokeSlotSize({ width: element.clientWidth, height: element.clientHeight })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [viewportLayout.kind === 'split' && Boolean(viewportLayout.karaokeSlot)])
+
+  useEffect(() => {
+    const element = synthSlotRef.current
+    if (!element) return
+    const update = () => setSynthSlotSize({ width: element.clientWidth, height: element.clientHeight })
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [viewportLayout.kind === 'split' && Boolean(viewportLayout.synthSlot)])
+
+  const karaokeScale = Math.max(0.01, karaokeSlotSize.width / 1440)
+  const synthScale = Math.max(0.01, synthSlotSize.width / 1440)
 
   return (
     <main
@@ -673,13 +700,13 @@ function App() {
             className="split-console-scale"
             style={{
               position: 'absolute',
-              left: '50%',
+              left: 0,
               top: 0,
-              width: 1420,
+              width: 1440,
               height: 820,
-              marginLeft: -710,
+              marginLeft: 0,
               transform: `scale(${consoleScale})`,
-              transformOrigin: 'center left',
+              transformOrigin: 'top left',
             }}
           >
             <div className="split-console-wrap h-full min-h-0 w-full overflow-hidden relative flex flex-col">
@@ -726,7 +753,7 @@ function App() {
           </div>
         </div>
           {menuOpen && menuAnchor && createPortal(
-              <div className="cascade-menu z-[9999]" style={{ position: 'fixed', left: menuAnchor.x - 121, top: menuAnchor.y }} onClick={(e) => e.stopPropagation()}>
+              <div className="cascade-menu z-50" style={{ position: 'fixed', left: menuAnchor.x - 121, top: menuAnchor.y, backgroundColor: '#0b0d12', border: '1px solid rgba(255,255,255,0.45)' }} onClick={(e) => e.stopPropagation()}>
               <div className="cascade-title">Modalità Layout</div>
               {['CLASSIC', 'STARTER', 'AUTOMIX', '4 DECK'].map((mode) => (
                 <button key={mode} type="button" className={`layout-choice ${layout === mode ? 'selected' : ''}`} onClick={() => { setLayout(mode as LayoutMode); setMenuOpen(false) }}>
@@ -739,8 +766,8 @@ function App() {
                 <button type="button" className="cascade-action flex-1" onClick={() => { openKaraoke(); setMenuOpen(false) }}>
                   <Mic2 size={15} /><span>KARAOKE</span>
                 </button>
-                <button type="button" className="layout-direct-btn" aria-label="Karaoke in affiancata" onClick={(e) => { e.stopPropagation(); applyModalMode('karaoke', 'split') }}>AFFIANCA</button>
-                <button type="button" className="layout-direct-btn" aria-label="Karaoke schermo intero" onClick={(e) => { e.stopPropagation(); applyModalMode('karaoke', 'fullscreen') }}>INTERO</button>
+                <button type="button" className="layout-direct-btn" aria-label="Karaoke in affiancata" onClick={(e) => { e.stopPropagation(); applyModalMode('karaoke', 'split'); setMenuOpen(false) }}>AFFIANCA</button>
+                <button type="button" className="layout-direct-btn" aria-label="Karaoke schermo intero" onClick={(e) => { e.stopPropagation(); applyModalMode('karaoke', 'fullscreen'); setMenuOpen(false) }}>INTERO</button>
               </div>
               <button type="button" className="cascade-action" onClick={() => { setWirelessOpen(true); setMenuOpen(false) }}>
                 <Cast size={15} /><span>WIRELESS / TV</span>
@@ -1029,30 +1056,34 @@ function App() {
       )}
 
       {viewportLayout.kind === 'split' && viewportLayout.karaokeSlot && (
-        <div style={slotStyle(viewportLayout.karaokeSlot)} className="z-40 overflow-hidden border-l border-zinc-800">
-          <KaraokeModal
-            mode={karaokeMode}
-            onModeChange={(mode) => applyModalMode('karaoke', mode)}
-            onClose={stopKaraoke}
-            tracks={tracks}
-            playheads={playheads}
-            onVideoTrackChange={handleVideoTrackChange}
-          />
+        <div ref={karaokeSlotRef} style={slotStyle(viewportLayout.karaokeSlot)} className="z-40 overflow-hidden border-l border-zinc-800">
+          <div style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: '100%', transform: `scale(${karaokeScale})`, transformOrigin: 'top left' }}>
+            <KaraokeModal
+              mode={karaokeMode}
+              onModeChange={(mode) => applyModalMode('karaoke', mode)}
+              onClose={stopKaraoke}
+              tracks={tracks}
+              playheads={playheads}
+              onVideoTrackChange={handleVideoTrackChange}
+            />
+          </div>
         </div>
       )}
       {viewportLayout.kind === 'split' && viewportLayout.synthSlot && (
-        <div style={slotStyle(viewportLayout.synthSlot)} className="z-40 overflow-hidden border-l border-zinc-800">
-          <PianoSynthModal
-            mode={synthMode}
-            onModeChange={(mode) => applyModalMode('synth', mode)}
-            onClose={stopPiano}
-            bpm={120}
-            activeKey={null}
-            syncDeck="A"
-            syncPlayhead={0}
-            guidedPitchClasses={[]}
-            onSendToDeck={async (deck, file) => { const target = deckRef(deck).current; if (!target) throw new Error(`Deck ${deck} non disponibile`); await target.loadFile(file) }}
+        <div ref={synthSlotRef} style={slotStyle(viewportLayout.synthSlot)} className="z-40 overflow-hidden border-l border-zinc-800">
+          <div style={{ position: 'absolute', left: 0, top: 0, width: 1440, height: '100%', transform: `scale(${synthScale})`, transformOrigin: 'top left' }}>
+            <PianoSynthModal
+              mode={synthMode}
+              onModeChange={(mode) => applyModalMode('synth', mode)}
+              onClose={stopPiano}
+              bpm={120}
+              activeKey={null}
+              syncDeck="A"
+              syncPlayhead={0}
+              guidedPitchClasses={[]}
+              onSendToDeck={async (deck, file) => { const target = deckRef(deck).current; if (!target) throw new Error(`Deck ${deck} non disponibile`); await target.loadFile(file) }}
           />
+          </div>
         </div>
       )}
 
