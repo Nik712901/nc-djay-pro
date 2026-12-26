@@ -7771,3 +7771,5 @@ select optgroup {
   font-weight: 700;
   letter-spacing: 0.12em;
 }
+
+html, body, #root { height: 100dvh; max-height: 100dvh; overflow: hidden; }
