@@ -753,7 +753,7 @@ function App() {
           </div>
         </div>
           {menuOpen && menuAnchor && createPortal(
-              <div className="cascade-menu z-50" style={{ position: 'fixed', left: menuAnchor.x - 121, top: menuAnchor.y, backgroundColor: '#0b0d12', border: '1px solid rgba(255,255,255,0.45)' }} onClick={(e) => e.stopPropagation()}>
+              <div className="cascade-menu z-50" style={{ position: 'fixed', left: menuAnchor.x - 121, top: menuAnchor.y, backgroundColor: '#0b0d12', opacity: 1, backdropFilter: 'none', border: '1px solid rgba(255,255,255,0.45)' }} onClick={(e) => e.stopPropagation()}>
               <div className="cascade-title">Modalità Layout</div>
               {['CLASSIC', 'STARTER', 'AUTOMIX', '4 DECK'].map((mode) => (
                 <button key={mode} type="button" className={`layout-choice ${layout === mode ? 'selected' : ''}`} onClick={() => { setLayout(mode as LayoutMode); setMenuOpen(false) }}>
